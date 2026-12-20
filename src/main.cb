@@ -1,0 +1,10 @@
+
+
+include <clib>;
+import <clib>;
+
+fn main(i32 argc, char** argv) -> i32 {
+	
+	clib::puts("hello world");
+	return 1;
+}
