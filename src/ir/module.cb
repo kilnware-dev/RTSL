@@ -1,0 +1,145 @@
+include "../core/typed_pool.cb";
+
+import "../core/typed_pool.cb";
+
+export enum class type_kind : u08 {
+    void_type,
+    boolean,
+    signed_integer,
+    unsigned_integer,
+    floating,
+    vector,
+    matrix,
+    record
+}
+
+export enum class shader_stage : u08 {
+    helper,
+    vertex,
+    fragment
+}
+
+export enum class interface_direction : u08 {
+    input,
+    output
+}
+
+export enum class attribute_owner : u08 {
+    type,
+    field,
+    uniform,
+    function
+}
+
+// Opcode constants are shared by the frontend and the writer.
+export enum class opcode : i32 {
+    invalid = 0,
+    literal = 1,
+    zero,
+    local_address,
+    member_address,
+    uniform_value,
+    load,
+    store,
+    extract,
+    construct,
+    convert,
+    negate,
+    logical_not,
+    add,
+    subtract,
+    multiply,
+    divide,
+    equal,
+    not_equal,
+    less,
+    less_equal,
+    greater,
+    greater_equal,
+    branch,
+    branch_false,
+    ret,
+    call,
+    dot,
+    maximum
+}
+
+// All IDs are zero-based. -1 denotes no ID. Instruction IDs also name
+// their results; branch and store instructions have no value result.
+export class ir_type {
+    type_kind kind;
+    i32 element;
+    i32 width;
+    i32 name;
+    i32 base;
+    i32 first_field;
+    i32 field_count;
+}
+
+export class ir_field {
+    i32 name;
+    i32 type;
+    bool position;
+}
+
+export class ir_uniform {
+    i32 name;
+    i32 type;
+    i32 set;
+    i32 binding;
+}
+
+export class ir_function {
+    i32 name;
+    shader_stage stage;
+    i32 previous_overload;
+    i32 result;
+    i32 first_local;
+    i32 parameter_count;
+    i32 local_count;
+    i32 first_instruction;
+    i32 instruction_count;
+}
+
+export class ir_local {
+    i32 name;
+    i32 type;
+    bool parameter;
+}
+
+export class ir_instruction {
+    opcode operation;
+    i32 type;
+    i32 a;
+    i32 b;
+    i32 c;
+    i32 d;
+}
+
+export class ir_interface {
+    i32 function;
+    interface_direction direction;
+    i32 member; // flattened record member ID; -1 for scalar/vector result
+    i32 type;
+    i32 location; // -1 for distinguished Position
+    i32 span;
+}
+
+export class ir_attribute {
+    attribute_owner owner_kind;
+    i32 owner;
+    i32 key;
+    i32 value_first;
+    i32 value_count;
+}
+
+export class ir_module {
+    typed_pool<ir_type> types;
+    typed_pool<ir_field> fields;
+    typed_pool<ir_uniform> uniforms;
+    typed_pool<ir_function> functions;
+    typed_pool<ir_local> locals;
+    typed_pool<ir_instruction> instructions;
+    typed_pool<ir_interface> interfaces;
+    typed_pool<ir_attribute> attributes;
+}

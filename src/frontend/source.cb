@@ -1,0 +1,56 @@
+include "../core/source_span.cb";
+include "../core/file.cb";
+include "../core/typed_pool.cb";
+include "../core/identifier_table.cb";
+include "../core/diagnostic.cb";
+include "token.cb";
+include <std>;
+include <clib>;
+
+import "../core/identifier_table.cb";
+import "../core/typed_pool.cb";
+import "../core/diagnostic.cb";
+import "../core/source_span.cb";
+import "token.cb";
+import <std::string>;
+import <std::string_view>;
+import <std::error>;
+import <clib>;
+import "../core/file.cb";
+
+extern "C" fn fgetc(mut void* stream) -> i32;
+
+export class source_file {
+    std::string contents;
+    identifier_table identifiers;
+    typed_pool<token> tokens;
+
+    fn view(this, source_span span) -> std::string_view {
+        return std::string_view(this.contents.data() + span.offset, span.length);
+    }
+
+    fn spelling(this, i32 index) -> std::string_view {
+        return this.view(this.tokens[index].span);
+    }
+}
+
+export fn read_source(mut source_file& source, char* path) -> bool {
+    mut void* stream = clib::fopen(path, "rb");
+    if (stream == nullptr) {
+        return false;
+    }
+    i32 character = fgetc(stream);
+    bool success = true;
+    while (character >= 0 && success) {
+        @source.contents.push_back((char)character) ?? {
+            case void: {}
+            default: {
+                success = false;
+            }
+        };
+        character = fgetc(stream);
+    }
+    success = success && ferror(stream) == 0;
+    clib::fclose(stream);
+    return success;
+}

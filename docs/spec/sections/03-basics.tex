@@ -1,0 +1,24 @@
+\section{Basics}
+\subsection{Object Model}
+\provision
+Value bindings are mutable by default. Qualification, reference binding, construction, destruction and nonvirtual inheritance follow Cinnabar. Virtual inheritance is not supported by this draft.
+\begin{openitem}
+Support for virtual dispatch, allocation, recursion and pointer operations remains to be specified.
+\end{openitem}
+\subsection{Vector Types}
+\provision
+The native vector type is designated by \code{vec<N, T>}, where \code{N} denotes the component count and \code{T} the component type. The default component type is \code{f32}. The forms \code{vec2}, \code{vec3} and \code{vec4} designate vectors of the corresponding component count and permit an explicit component type argument.
+\begin{example}
+\begin{cbcode}
+vec<3> a;
+vec<3, i32> b;
+vec3 c;
+vec3<i32> d;
+\end{cbcode}
+The types of \code{a} and \code{c} are identical, as are the types of \code{b} and \code{d}.
+\end{example}
+\provision
+Separate integer vector naming families are not required.
+\begin{openitem}
+Supported component types and counts, matrix type syntax, swizzle semantics and the complete set of native operators remain to be specified. The existing spelling \code{mat4} is retained in examples pending specification of matrix types.
+\end{openitem}

@@ -1,0 +1,140 @@
+include "../ast/syntax.cb";
+include "../token.cb";
+include "../source.cb";
+include "parser.cb";
+include "type.cb";
+include "statement.cb";
+
+import "parser.cb";
+import "type.cb";
+import "statement.cb";
+import "../source.cb";
+import "../token.cb";
+import "../ast/syntax.cb";
+
+fn parse_attributes(mut parser& state, source_file& source) -> i32 {
+    i32 first = 0;
+    i32 last = 0;
+    while (take(@state, source, token_kind::punc_hash)) {
+        expect(@state, source, token_kind::punc_lbracket, "expected attribute bracket");
+        while (!state.diagnostics.failed()) {
+            i32 node = @state.tree.add(syntax_kind::attribute, state.cursor);
+            state.tree.nodes[node].name = name(@state, source);
+            if (take(@state, source, token_kind::punc_colon)) {
+                i32 start = state.cursor;
+                bool signed = take(@state, source, token_kind::punc_minus)
+                    || take(@state, source, token_kind::punc_plus);
+                token_kind kind = peek(state, source);
+                bool number = kind == token_kind::integer || kind == token_kind::floating;
+                if ((!number && kind != token_kind::identifier && kind != token_kind::string_literal
+                    && kind != token_kind::kw_true && kind != token_kind::kw_false)
+                    || (signed && !number)) {
+                    fail(@state, source, "unsupported attribute value");
+                    break;
+                }
+                ++state.cursor;
+                state.tree.nodes[node].value_first = start;
+                state.tree.nodes[node].value_count = state.cursor - start;
+            }
+            @state.tree.append(@first, @last, node);
+            if (take(@state, source, token_kind::punc_rbracket)) {
+                break;
+            }
+            expect(@state, source, token_kind::punc_comma, "expected attribute separator");
+        }
+    }
+    return first;
+}
+
+fn parse_record(mut parser& state, source_file& source, i32 start) -> i32 {
+    i32 node = @state.tree.add(syntax_kind::record, start);
+    state.tree.nodes[node].name = name(@state, source);
+    if (take(@state, source, token_kind::punc_colon)) {
+        state.tree.nodes[node].type = parse_type(@state, source);
+    }
+    expect(@state, source, token_kind::punc_lbrace, "expected record body");
+    i32 first = 0;
+    i32 last = 0;
+    while (!state.diagnostics.failed() && !take(@state, source, token_kind::punc_rbrace)) {
+        i32 attributes = parse_attributes(@state, source);
+        i32 field = @state.tree.add(syntax_kind::field, state.cursor);
+        state.tree.nodes[field].attributes = attributes;
+        state.tree.nodes[field].type = parse_type(@state, source);
+        state.tree.nodes[field].name = name(@state, source);
+        expect(@state, source, token_kind::punc_semicolon, "expected field semicolon");
+        @state.tree.append(@first, @last, field);
+    }
+    state.tree.nodes[node].first = first;
+    take(@state, source, token_kind::punc_semicolon);
+    return node;
+}
+
+fn parse_function(mut parser& state, source_file& source, i32 start) -> i32 {
+    i32 node = @state.tree.add(syntax_kind::function, start);
+    state.tree.nodes[node].name = name(@state, source);
+    expect(@state, source, token_kind::punc_lparen, "expected parameter list");
+    i32 first = 0;
+    i32 last = 0;
+    if (!take(@state, source, token_kind::punc_rparen)) {
+        while (!state.diagnostics.failed()) {
+            i32 parameter = @state.tree.add(syntax_kind::parameter, state.cursor);
+            state.tree.nodes[parameter].type = parse_type(@state, source);
+            state.tree.nodes[parameter].name = name(@state, source);
+            @state.tree.append(@first, @last, parameter);
+            if (take(@state, source, token_kind::punc_rparen)) {
+                break;
+            }
+            expect(@state, source, token_kind::punc_comma, "expected parameter separator");
+        }
+    }
+    state.tree.nodes[node].first = first;
+    if (take(@state, source, token_kind::punc_arrow)) {
+        state.tree.nodes[node].type = parse_type(@state, source);
+    }
+    state.tree.nodes[node].second = parse_block(@state, source);
+    take(@state, source, token_kind::punc_semicolon);
+    return node;
+}
+
+export fn parse(mut parser& state, mut source_file& source) -> bool {
+    @state.natives.register(@source);
+    state.tree.root = @state.tree.add(syntax_kind::translation_unit, 0);
+    i32 first = 0;
+    i32 last = 0;
+    while (!state.diagnostics.failed() && peek(state, source) != token_kind::end_of_file) {
+        i32 attributes = parse_attributes(@state, source);
+        i32 start = state.cursor;
+        i32 declaration = 0;
+        switch (peek(state, source)) {
+            case token_kind::kw_class:
+            case token_kind::kw_struct: {
+                ++state.cursor;
+                declaration = parse_record(@state, source, start);
+                break;
+            }
+            case token_kind::kw_fn: {
+                ++state.cursor;
+                declaration = parse_function(@state, source, start);
+                break;
+            }
+            case token_kind::kw_uniform: {
+                ++state.cursor;
+                declaration = @state.tree.add(syntax_kind::uniform, start);
+                state.tree.nodes[declaration].type = parse_type(@state, source);
+                state.tree.nodes[declaration].name = name(@state, source);
+                expect(@state, source, token_kind::punc_semicolon, "expected uniform semicolon");
+                break;
+            }
+            default: {
+                fail(@state, source, "unsupported declaration");
+                break;
+            }
+        }
+        if (!state.diagnostics.failed()) {
+            state.tree.nodes[declaration].attributes = attributes;
+            @state.tree.append(@first, @last, declaration);
+        }
+    }
+    state.tree.nodes[state.tree.root].first = first;
+    return !state.diagnostics.failed();
+}

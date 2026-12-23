@@ -1,0 +1,178 @@
+include "../ir/module.cb";
+include "../frontend/ast/syntax.cb";
+include "context.cb";
+include "type.cb";
+include "expression/expression.cb";
+
+import "context.cb";
+import "type.cb";
+import "expression/expression.cb";
+import "../frontend/ast/syntax.cb";
+import "../ir/module.cb";
+
+export fn add_local(mut lowering_context& context, i32 name, i32 type, bool parameter) -> i32 {
+    if (type <= context.primitives.void_type) {
+        diagnose(@context, "invalid local type");
+        return -1;
+    }
+    ir_function& function = context.ir.functions[context.current_function];
+    if (context.locals.contains(name) && context.locals[name] >= function.first_local) {
+        diagnose(@context, "duplicate local name");
+        return -1;
+    }
+
+    i32 id = @context.ir.locals.append();
+    context.ir.locals[id].name = name;
+    context.ir.locals[id].type = type;
+    context.ir.locals[id].parameter = parameter;
+    @context.locals.insert(name, id);
+    return id;
+}
+
+export fn lower_block(mut lowering_context& context, i32 block, bool outer) -> bool {
+    bool terminated = false;
+    i32 statement = context.syntax.nodes[block].first;
+    while (statement != 0 && !context.diagnostics.failed()) {
+        context.current_node = statement;
+        if (terminated) {
+            diagnose(@context, "unreachable statement");
+            break;
+        }
+        terminated = lower_statement(@context, statement, outer);
+        statement = context.syntax.nodes[statement].next;
+    }
+    return terminated;
+}
+
+fn lower_return(mut lowering_context& context, syntax_node& syntax) -> bool {
+    i32 result = context.ir.functions[context.current_function].result;
+    i32 value = -1;
+    if (syntax.first != 0) {
+        typed_value returned = load_value(@context, lower_expression(@context, syntax.first));
+        if (returned.type != result || result == context.primitives.void_type) {
+            diagnose(@context, "return type mismatch");
+            return false;
+        }
+        value = returned.value;
+    } else if (result != context.primitives.void_type) {
+        diagnose(@context, "missing return value");
+        return false;
+    }
+    append_instruction(@context, opcode::ret, context.primitives.void_type, value, -1, -1, -1);
+    return true;
+}
+
+fn lower_conditional(mut lowering_context& context, syntax_node& syntax) -> bool {
+    typed_value condition = load_value(@context, lower_expression(@context, syntax.first));
+    if (condition.type != context.primitives.boolean) {
+        diagnose(@context, "condition must be bool");
+        return false;
+    }
+    i32 skip = append_instruction(@context, opcode::branch_false, context.primitives.void_type,
+        condition.value, -1, -1, -1);
+    bool yes_returns = lower_block(@context, syntax.second, false);
+    if (context.diagnostics.failed()) {
+        return false;
+    }
+    if (syntax.third == 0) {
+        context.ir.instructions[skip].b = context.ir.instructions.size();
+        return false;
+    }
+    i32 jump = -1;
+    if (!yes_returns) {
+        jump = append_instruction(@context, opcode::branch, context.primitives.void_type, -1, -1, -1, -1);
+    }
+    context.ir.instructions[skip].b = context.ir.instructions.size();
+    bool no_returns = lower_block(@context, syntax.third, false);
+    if (jump >= 0) {
+        context.ir.instructions[jump].a = context.ir.instructions.size();
+    }
+    return yes_returns && no_returns;
+}
+
+fn lower_while(mut lowering_context& context, syntax_node& syntax) {
+    i32 head = context.ir.instructions.size();
+    typed_value condition = load_value(@context, lower_expression(@context, syntax.first));
+    if (condition.type != context.primitives.boolean) {
+        diagnose(@context, "condition must be bool");
+        return;
+    }
+    i32 skip = append_instruction(@context, opcode::branch_false, context.primitives.void_type,
+        condition.value, -1, -1, -1);
+    bool returns = lower_block(@context, syntax.second, false);
+    if (context.diagnostics.failed()) {
+        return;
+    }
+    if (!returns) {
+        append_instruction(@context, opcode::branch, context.primitives.void_type, head, -1, -1, -1);
+    }
+    context.ir.instructions[skip].b = context.ir.instructions.size();
+}
+
+fn lower_variable(mut lowering_context& context, syntax_node& syntax, bool outer) {
+    if (!outer) {
+        diagnose(@context, "nested local declarations are not yet supported");
+        return;
+    }
+    i32 type = resolve_type(@context, syntax.type);
+    if (type <= context.primitives.void_type) {
+        diagnose(@context, "invalid local type");
+        return;
+    }
+    i32 value = -1;
+    if (syntax.first != 0) {
+        typed_value initial = load_value(@context, lower_expression(@context, syntax.first));
+        if (initial.type != type) {
+            diagnose(@context, "initializer type mismatch");
+            return;
+        }
+        value = initial.value;
+    } else {
+        value = append_instruction(@context, opcode::zero, type, -1, -1, -1, -1);
+    }
+    i32 local = add_local(@context, syntax.name, type, false);
+    if (local < 0 || context.diagnostics.failed()) {
+        return;
+    }
+    i32 address = append_instruction(@context, opcode::local_address, type, local, -1, -1, -1);
+    append_instruction(@context, opcode::store, context.primitives.void_type, address, value, -1, -1);
+}
+
+fn lower_assignment(mut lowering_context& context, syntax_node& syntax) {
+    typed_value left = lower_expression(@context, syntax.first);
+    if (!left.address) {
+        diagnose(@context, "assignment requires a mutable local or member");
+        return;
+    }
+    typed_value right = load_value(@context, lower_expression(@context, syntax.second));
+    if (left.type != right.type) {
+        diagnose(@context, "assignment type mismatch");
+        return;
+    }
+    append_instruction(@context, opcode::store, context.primitives.void_type, left.value, right.value, -1, -1);
+}
+
+fn lower_statement(mut lowering_context& context, i32 node, bool outer) -> bool {
+    syntax_node& syntax = context.syntax.nodes[node];
+    switch (syntax.kind) {
+        case syntax_kind::return_statement: return lower_return(@context, syntax);
+        case syntax_kind::conditional: return lower_conditional(@context, syntax);
+        case syntax_kind::while_statement: {
+            lower_while(@context, syntax);
+            break;
+        }
+        case syntax_kind::variable: {
+            lower_variable(@context, syntax, outer);
+            break;
+        }
+        case syntax_kind::assignment: {
+            lower_assignment(@context, syntax);
+            break;
+        }
+        default: {
+            diagnose(@context, "invalid statement");
+            break;
+        }
+    }
+    return false;
+}

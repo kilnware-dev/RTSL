@@ -1,0 +1,217 @@
+include "module.cb";
+include "../frontend/source.cb";
+include "../frontend/token.cb";
+include "../core/file.cb";
+include <std>;
+
+import "module.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../core/file.cb";
+import <std::string_view>;
+
+extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
+extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
+
+class artifact_writer {
+    mut void* stream;
+
+    fn artifact_writer(mut this, mut void* stream) : this.stream = stream {}
+
+    fn text(this, char* value) {
+        fputs(value, this.stream);
+    }
+
+    fn character(this, i32 value) {
+        fputc(value, this.stream);
+    }
+
+    fn number(this, i32 value) {
+        if (value < 0) {
+            this.character(45);
+            value = -value;
+        }
+        if (value >= 10) {
+            this.number(value / 10);
+        }
+        this.character(48 + value % 10);
+    }
+
+    fn integer_field(this, i32 value) {
+        this.character(32);
+        this.number(value);
+    }
+
+    fn view(this, std::string_view value) {
+        for (usize index = 0; index < value.size(); ++index) {
+            this.character((i32)(u08)value.data()[index]);
+        }
+    }
+
+    fn name_field(this, source_file& source, i32 name) {
+        this.character(32);
+        if (name == 0) {
+            this.text("-");
+        } else {
+            this.view(source.identifiers.find(name));
+        }
+    }
+
+    fn end_line(this) {
+        this.character(10);
+    }
+
+    fn attribute_value(this, source_file& source, ir_attribute& attribute) {
+        if (attribute.value_count == 0) {
+            this.text("-");
+            return;
+        }
+        token& first = source.tokens[attribute.value_first];
+        token& last = source.tokens[attribute.value_first + attribute.value_count - 1];
+        usize end = last.span.offset + last.span.length;
+        for (usize index = first.span.offset; index < end; ++index) {
+            i32 byte = (i32)(u08)source.contents.data()[index];
+            this.character(hex_digit(byte / 16));
+            this.character(hex_digit(byte % 16));
+        }
+    }
+}
+
+fn hex_digit(i32 value) -> i32 {
+    if (value < 10) {
+        return 48 + value;
+    }
+    return 87 + value;
+}
+
+fn write_types(artifact_writer& writer, source_file& source, ir_module& ir) {
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& entry = ir.types[index];
+        writer.text("type");
+        writer.integer_field(index);
+        writer.integer_field((i32)entry.kind);
+        writer.integer_field(entry.element);
+        writer.integer_field(entry.width);
+        writer.name_field(source, entry.name);
+        writer.integer_field(entry.base);
+        writer.integer_field(entry.first_field);
+        writer.integer_field(entry.field_count);
+        writer.end_line();
+    }
+    for (i32 index = 0; index < ir.fields.size(); ++index) {
+        ir_field& entry = ir.fields[index];
+        writer.text("field");
+        writer.integer_field(index);
+        writer.name_field(source, entry.name);
+        writer.integer_field(entry.type);
+        if (entry.position) {
+            writer.integer_field(1);
+        } else {
+            writer.integer_field(0);
+        }
+        writer.end_line();
+    }
+}
+
+fn write_uniforms(artifact_writer& writer, source_file& source, ir_module& ir) {
+    for (i32 index = 0; index < ir.uniforms.size(); ++index) {
+        ir_uniform& entry = ir.uniforms[index];
+        writer.text("uniform");
+        writer.integer_field(index);
+        writer.name_field(source, entry.name);
+        writer.integer_field(entry.type);
+        writer.integer_field(entry.set);
+        writer.integer_field(entry.binding);
+        writer.end_line();
+    }
+}
+
+fn write_interfaces(artifact_writer& writer, ir_module& ir) {
+    for (i32 index = 0; index < ir.interfaces.size(); ++index) {
+        ir_interface& entry = ir.interfaces[index];
+        writer.text("interface");
+        writer.integer_field(entry.function);
+        writer.integer_field((i32)entry.direction);
+        writer.integer_field(entry.member);
+        writer.integer_field(entry.type);
+        writer.integer_field(entry.location);
+        writer.integer_field(entry.span);
+        writer.end_line();
+    }
+}
+
+fn write_functions(artifact_writer& writer, source_file& source, ir_module& ir) {
+    for (i32 index = 0; index < ir.functions.size(); ++index) {
+        ir_function& entry = ir.functions[index];
+        writer.text("function");
+        writer.integer_field(index);
+        writer.name_field(source, entry.name);
+        writer.integer_field((i32)entry.stage);
+        writer.integer_field(entry.result);
+        writer.integer_field(entry.first_local);
+        writer.integer_field(entry.parameter_count);
+        writer.integer_field(entry.local_count);
+        writer.integer_field(entry.first_instruction);
+        writer.integer_field(entry.instruction_count);
+        writer.end_line();
+    }
+    for (i32 index = 0; index < ir.locals.size(); ++index) {
+        ir_local& entry = ir.locals[index];
+        writer.text("local");
+        writer.integer_field(index);
+        writer.name_field(source, entry.name);
+        writer.integer_field(entry.type);
+        if (entry.parameter) {
+            writer.integer_field(1);
+        } else {
+            writer.integer_field(0);
+        }
+        writer.end_line();
+    }
+}
+
+fn write_attributes(artifact_writer& writer, source_file& source, ir_module& ir) {
+    for (i32 index = 0; index < ir.attributes.size(); ++index) {
+        ir_attribute& entry = ir.attributes[index];
+        writer.text("attribute");
+        writer.integer_field((i32)entry.owner_kind);
+        writer.integer_field(entry.owner);
+        writer.name_field(source, entry.key);
+        writer.character(32);
+        writer.attribute_value(source, entry);
+        writer.end_line();
+    }
+}
+
+fn write_instructions(artifact_writer& writer, source_file& source, ir_module& ir) {
+    for (i32 index = 0; index < ir.instructions.size(); ++index) {
+        ir_instruction& entry = ir.instructions[index];
+        writer.text("inst");
+        writer.integer_field(index);
+        writer.integer_field((i32)entry.operation);
+        writer.integer_field(entry.type);
+        if (entry.operation == opcode::literal) {
+            writer.character(32);
+            writer.view(source.spelling(entry.a));
+        } else {
+            writer.integer_field(entry.a);
+        }
+        writer.integer_field(entry.b);
+        writer.integer_field(entry.c);
+        writer.integer_field(entry.d);
+        writer.end_line();
+    }
+}
+
+export fn write_ir(source_file& source, ir_module& ir, mut void* stream) -> bool {
+    artifact_writer writer(stream);
+    writer.text("RTSL-IR 1\n");
+    write_types(writer, source, ir);
+    write_uniforms(writer, source, ir);
+    write_functions(writer, source, ir);
+    write_interfaces(writer, ir);
+    write_attributes(writer, source, ir);
+    write_instructions(writer, source, ir);
+    writer.text("end\n");
+    return artifact_error(stream) == 0;
+}

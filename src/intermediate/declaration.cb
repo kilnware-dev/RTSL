@@ -1,0 +1,88 @@
+include "../ir/module.cb";
+include "../frontend/ast/native_types.cb";
+include "../frontend/ast/syntax.cb";
+include "context.cb";
+include "type.cb";
+include "attribute.cb";
+include "statement.cb";
+
+import "context.cb";
+import "type.cb";
+import "attribute.cb";
+import "statement.cb";
+import "../frontend/ast/syntax.cb";
+import "../frontend/ast/native_types.cb";
+import "../ir/module.cb";
+
+fn append_field(mut lowering_context& context, i32 record, i32 name, i32 type, bool position) -> i32 {
+    ir_type& owner = context.ir.types[record];
+    for (i32 index = 0; index < owner.field_count; ++index) {
+        if (context.ir.fields[owner.first_field + index].name == name) {
+            diagnose(@context, "duplicate record member");
+            return -1;
+        }
+    }
+    i32 id = @context.ir.fields.append();
+    context.ir.fields[id].name = name;
+    context.ir.fields[id].type = type;
+    context.ir.fields[id].position = position;
+    ++context.ir.types[record].field_count;
+    return id;
+}
+
+export fn lower_record(mut lowering_context& context, i32 node) {
+    syntax_node& syntax = context.syntax.nodes[node];
+    if (context.types.contains(syntax.name) || context.natives.lookup(syntax.name) != native_type_kind::none) {
+        diagnose(@context, "duplicate type name");
+        return;
+    }
+    i32 base = -1;
+    if (syntax.type != 0) {
+        base = resolve_type(@context, syntax.type);
+        if (base < 0 || context.ir.types[base].kind != type_kind::record) {
+            diagnose(@context, "base must be a record");
+            return;
+        }
+    }
+    i32 record = add_type(@context, type_kind::record, -1, 0, syntax.name);
+    context.ir.types[record].base = base;
+    context.ir.types[record].first_field = context.ir.fields.size();
+    if (base >= 0) {
+        ir_type& parent = context.ir.types[base];
+        for (i32 index = 0; index < parent.field_count; ++index) {
+            ir_field& field = context.ir.fields[parent.first_field + index];
+            discard append_field(@context, record, field.name, field.type, field.position);
+        }
+    }
+
+    i32 member = syntax.first;
+    while (member != 0 && !context.diagnostics.failed()) {
+        syntax_node& field = context.syntax.nodes[member];
+        i32 type = resolve_type(@context, field.type);
+        if (type <= context.primitives.void_type || context.ir.types[type].kind == type_kind::record) {
+            diagnose(@context, "only scalar, vector and matrix record fields are supported");
+            return;
+        }
+        i32 id = append_field(@context, record, field.name, type, false);
+        if (id >= 0) {
+            attach_attributes(@context, field.attributes, attribute_owner::field, id);
+        }
+        member = field.next;
+    }
+    attach_attributes(@context, syntax.attributes, attribute_owner::type, record);
+}
+
+export fn lower_uniform(mut lowering_context& context, i32 node) {
+    syntax_node& syntax = context.syntax.nodes[node];
+    i32 type = resolve_type(@context, syntax.type);
+    if (type <= context.primitives.void_type || context.uniforms.contains(syntax.name)) {
+        diagnose(@context, "invalid or duplicate uniform");
+        return;
+    }
+    i32 index = @context.ir.uniforms.append();
+    context.ir.uniforms[index].name = syntax.name;
+    context.ir.uniforms[index].type = type;
+    context.ir.uniforms[index].binding = index;
+    @context.uniforms.insert(syntax.name, index);
+    attach_attributes(@context, syntax.attributes, attribute_owner::uniform, index);
+}

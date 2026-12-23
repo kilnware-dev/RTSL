@@ -1,0 +1,13 @@
+\section{Resources and Interface Allocation}
+\provision
+A uniform declaration introduces a shader resource. The compiler assigns resource bindings, descriptor sets where applicable, and stage interface locations without requiring explicit assignments in source.
+\begin{example}
+\begin{cbcode}
+uniform mat4 scene;
+\end{cbcode}
+\end{example}
+\provision
+Assigned numbers exposed to host compilation shall agree with those used by the corresponding compiled shader. Descriptor sets are an interface concept for backends that support them, not an OpenGL 3.3 requirement.
+\begin{openitem}
+Allocation order, location spans, resource classes, resource layouts, cross-stage resource identity and the representation of resource metadata remain to be specified.
+\end{openitem}

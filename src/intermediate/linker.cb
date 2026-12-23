@@ -1,0 +1,61 @@
+include "../ir/module.cb";
+include "context.cb";
+
+import "context.cb";
+import "../ir/module.cb";
+
+fn allocate_interface(mut lowering_context& context, i32 function,
+                      interface_direction direction, i32 type) {
+    ir_type& entry = context.ir.types[type];
+    i32 count = 1;
+    if (entry.kind == type_kind::record) {
+        count = entry.field_count;
+    }
+    i32 location = 0;
+    for (i32 index = 0; index < count; ++index) {
+        i32 member = -1;
+        i32 member_type = type;
+        i32 assigned = location;
+        i32 span = 1;
+        if (entry.kind == type_kind::record) {
+            member = entry.first_field + index;
+            ir_field& field = context.ir.fields[member];
+            member_type = field.type;
+            if (field.position) {
+                assigned = -1;
+                span = 0;
+            }
+        }
+        if (assigned >= 0 && context.ir.types[member_type].kind == type_kind::matrix) {
+            span = context.ir.types[member_type].width;
+        }
+        i32 id = @context.ir.interfaces.append();
+        mut ir_interface& interface = context.ir.interfaces[id];
+        interface.function = function;
+        interface.direction = direction;
+        interface.member = member;
+        interface.type = member_type;
+        interface.location = assigned;
+        interface.span = span;
+        location += span;
+    }
+}
+
+export fn link_stages(mut lowering_context& context) {
+    if (context.vertex >= 0 && context.fragment >= 0) {
+        i32 output = context.ir.functions[context.vertex].result;
+        i32 input = context.ir.locals[context.ir.functions[context.fragment].first_local].type;
+        if (output != input) {
+            diagnose(@context, "vertex result and fragment input types must match");
+            return;
+        }
+    }
+    for (i32 index = 0; index < context.ir.functions.size(); ++index) {
+        ir_function& function = context.ir.functions[index];
+        if (function.stage != shader_stage::helper) {
+            i32 input = context.ir.locals[function.first_local].type;
+            allocate_interface(@context, index, interface_direction::input, input);
+            allocate_interface(@context, index, interface_direction::output, function.result);
+        }
+    }
+}

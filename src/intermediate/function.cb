@@ -1,0 +1,141 @@
+include "../ir/module.cb";
+include "../frontend/ast/syntax.cb";
+include "context.cb";
+include "type.cb";
+include "attribute.cb";
+include "statement.cb";
+
+import "context.cb";
+import "type.cb";
+import "attribute.cb";
+import "statement.cb";
+import "../frontend/ast/syntax.cb";
+import "../ir/module.cb";
+
+fn has_position(lowering_context& context, i32 type) -> bool {
+    if (type < 0 || context.ir.types[type].kind != type_kind::record) {
+        return false;
+    }
+    ir_type& record = context.ir.types[type];
+    for (i32 index = 0; index < record.field_count; ++index) {
+        if (context.ir.fields[record.first_field + index].position) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn check_stage(mut lowering_context& context, i32 id) {
+    ir_function& function = context.ir.functions[id];
+    if (function.stage == shader_stage::helper) {
+        return;
+    }
+    if (function.parameter_count != 1) {
+        diagnose(@context, "shader stage requires one record parameter");
+        return;
+    }
+    i32 input = context.ir.locals[function.first_local].type;
+    if (context.ir.types[input].kind != type_kind::record) {
+        diagnose(@context, "shader stage requires a record parameter");
+        return;
+    }
+    if (function.stage == shader_stage::vertex) {
+        if (context.vertex >= 0) {
+            diagnose(@context, "duplicate vertex stage");
+        } else if (has_position(context, input) || !has_position(context, function.result)) {
+            diagnose(@context, "vertex input must be ordinary and result must derive from Position");
+        } else {
+            context.vertex = id;
+        }
+    } else if (function.stage == shader_stage::fragment) {
+        ir_type& result = context.ir.types[function.result];
+        if (context.fragment >= 0) {
+            diagnose(@context, "duplicate fragment stage");
+        } else if (result.kind != type_kind::vector || result.width != 4
+            || result.element != context.primitives.floating) {
+            diagnose(@context, "fragment result must be vec4");
+        } else {
+            context.fragment = id;
+        }
+    }
+}
+
+fn check_overloads(mut lowering_context& context, i32 id) {
+    ir_function& function = context.ir.functions[id];
+    i32 candidate = function.previous_overload;
+    while (candidate >= 0) {
+        ir_function& other = context.ir.functions[candidate];
+        if (function.stage == other.stage && function.parameter_count == other.parameter_count) {
+            bool match = true;
+            for (i32 index = 0; index < function.parameter_count; ++index) {
+                if (context.ir.locals[function.first_local + index].type
+                    != context.ir.locals[other.first_local + index].type) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                diagnose(@context, "duplicate function signature");
+                return;
+            }
+        }
+        candidate = other.previous_overload;
+    }
+}
+
+export fn lower_function(mut lowering_context& context, i32 node) {
+    syntax_node& syntax = context.syntax.nodes[node];
+    shader_stage stage = stage_for(@context, syntax.attributes);
+    if (context.diagnostics.failed()) {
+        return;
+    }
+
+    i32 id = @context.ir.functions.append();
+    context.current_function = id;
+    mut ir_function& function = context.ir.functions[id];
+    function.name = syntax.name;
+    function.stage = stage;
+    function.previous_overload = -1;
+    if (context.functions.contains(syntax.name)) {
+        function.previous_overload = context.functions[syntax.name];
+    }
+    function.first_local = context.ir.locals.size();
+    function.first_instruction = context.ir.instructions.size();
+
+    i32 parameter = syntax.first;
+    while (parameter != 0 && !context.diagnostics.failed()) {
+        syntax_node& entry = context.syntax.nodes[parameter];
+        i32 type = resolve_type(@context, entry.type);
+        if (add_local(@context, entry.name, type, true) < 0) {
+            return;
+        }
+        ++function.parameter_count;
+        parameter = entry.next;
+    }
+    function.result = resolve_type(@context, syntax.type);
+    if (context.diagnostics.failed()) {
+        return;
+    }
+    context.current_node = node;
+    check_overloads(@context, id);
+    check_stage(@context, id);
+    if (context.diagnostics.failed()) {
+        return;
+    }
+    bool terminated = lower_block(@context, syntax.second, true);
+    if (context.diagnostics.failed()) {
+        return;
+    }
+    if (!terminated) {
+        if (function.result != context.primitives.void_type) {
+            diagnose(@context, "not all paths return a value");
+            return;
+        }
+        append_instruction(@context, opcode::ret, context.primitives.void_type, -1, -1, -1, -1);
+    }
+    function.local_count = context.ir.locals.size() - function.first_local;
+    function.instruction_count = context.ir.instructions.size() - function.first_instruction;
+    @context.functions.insert(function.name, id);
+    attach_attributes(@context, syntax.attributes, attribute_owner::function, id);
+    context.current_function = -1;
+}

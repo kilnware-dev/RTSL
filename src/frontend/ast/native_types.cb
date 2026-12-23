@@ -1,0 +1,53 @@
+include "../../core/symbol_map.cb";
+include "../source.cb";
+include <std>;
+
+import "../../core/symbol_map.cb";
+import "../source.cb";
+import <std::string_view>;
+
+export enum class native_type_kind : u08 {
+    none,
+    vector,
+    fixed_vector,
+    matrix4
+}
+
+export class native_types {
+    symbol_map<native_type_kind> names;
+    symbol_map<i32> widths;
+
+    fn register(mut this, mut source_file& source) {
+        @this.add(@source, "vec", native_type_kind::vector);
+        @this.add_vector(@source, "vec2", 2);
+        @this.add_vector(@source, "vec3", 3);
+        @this.add_vector(@source, "vec4", 4);
+        @this.add(@source, "mat4", native_type_kind::matrix4);
+    }
+
+    fn lookup(this, i32 symbol) -> native_type_kind {
+        if (!this.names.contains(symbol)) {
+            return native_type_kind::none;
+        }
+        return this.names[symbol];
+    }
+
+    fn width(this, i32 symbol) -> i32 {
+        if (this.widths.contains(symbol)) {
+            return this.widths[symbol];
+        }
+        return 0;
+    }
+
+  private:
+    fn add_vector(mut this, mut source_file& source, char* name, i32 width) {
+        i32 symbol = @source.identifiers.intern(std::string_view(name));
+        @this.names.insert(symbol, native_type_kind::fixed_vector);
+        @this.widths.insert(symbol, width);
+    }
+
+    fn add(mut this, mut source_file& source, char* name, native_type_kind kind) {
+        i32 symbol = @source.identifiers.intern(std::string_view(name));
+        @this.names.insert(symbol, kind);
+    }
+}

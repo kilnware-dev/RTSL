@@ -1,0 +1,23 @@
+#[custom : arbitrary, enabled]
+fn twice(f32 x) -> f32 {
+    return x * 2.0;
+}
+
+#[label : "input record"]
+struct Input {
+    #[custom : 42]
+    vec<3, f32> color;
+};
+
+#[stage : fragment]
+fn shade(Input input) -> vec4 {
+    f32 value = twice(input.color.x);
+    while (value > 1.0) {
+        value = value / 2.0;
+    }
+    if (value == 0.0) {
+        return vec4(0.0);
+    } else {
+        return vec4(input.color * value, 1.0);
+    }
+}

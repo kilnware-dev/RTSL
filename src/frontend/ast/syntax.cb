@@ -1,0 +1,72 @@
+include "../../core/typed_pool.cb";
+include "../token.cb";
+
+import "../../core/typed_pool.cb";
+import "../token.cb";
+
+export enum class syntax_kind : u08 {
+    invalid,
+    translation_unit,
+    record,
+    uniform,
+    function,
+    field,
+    parameter,
+    type_name,
+    attribute,
+    block,
+    variable,
+    assignment,
+    return_statement,
+    conditional,
+    while_statement,
+    literal,
+    reference,
+    call,
+    member,
+    prefix,
+    binary
+}
+
+// IDs are stable arena indices. Lists use the next link; node zero is absent.
+// first/second/third hold children specific to the syntax kind. A declaration's
+// attributes and type have separate links to avoid mixing unrelated lists.
+export class syntax_node {
+    syntax_kind kind;
+    i32 token_index;
+    i32 name;
+    i32 first;
+    i32 second;
+    i32 third;
+    i32 next;
+    i32 attributes;
+    i32 type;
+    i32 value_first;
+    i32 value_count;
+    token_kind operation;
+}
+
+export class syntax_tree {
+    typed_pool<syntax_node> nodes;
+    i32 root;
+
+    fn syntax_tree(mut this) {
+        @this.nodes.append();
+    }
+
+    fn add(mut this, syntax_kind kind, i32 token_index) -> i32 {
+        i32 index = @this.nodes.append();
+        this.nodes[index].kind = kind;
+        this.nodes[index].token_index = token_index;
+        return index;
+    }
+
+    fn append(mut this, mut i32& first, mut i32& last, i32 node) {
+        if (first == 0) {
+            first = node;
+        } else {
+            this.nodes[last].next = node;
+        }
+        last = node;
+    }
+}

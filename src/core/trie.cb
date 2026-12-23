@@ -1,0 +1,92 @@
+include "typed_pool.cb";
+include <std>;
+
+import "typed_pool.cb";
+import <std::string_view>;
+
+template<typename value_t>
+class trie_node {
+    i32 first_edge;
+    value_t value;
+    bool terminal;
+}
+
+class trie_edge {
+    u08 character;
+    i32 target;
+    i32 next;
+}
+
+export template<typename value_t>
+class trie_match {
+    usize length;
+    value_t value;
+    bool matched;
+}
+
+// Sparse edge representation, as in the bootstrap compiler's Trie.
+export template<typename value_t>
+class trie {
+  public:
+    fn trie(mut this) {
+        @this.nodes.append();
+        @this.edges.append();
+    }
+
+    fn insert(mut this, std::string_view key, value_t value) {
+        i32 node = 0;
+        for (usize index = 0; index < key.size(); ++index) {
+            u08 character = (u08)key.data()[index];
+            i32 child = this.find_child(node, character);
+            if (child == 0) {
+                child = @this.nodes.append();
+                i32 edge = @this.edges.append();
+                this.edges[edge].character = character;
+                this.edges[edge].target = child;
+                this.edges[edge].next = this.nodes[node].first_edge;
+                this.nodes[node].first_edge = edge;
+            }
+            node = child;
+        }
+        this.nodes[node].terminal = true;
+        this.nodes[node].value = value;
+    }
+
+    fn lookup_longest(this, std::string_view input) -> trie_match<value_t> {
+        trie_match<value_t> best;
+        i32 node = 0;
+        for (usize index = 0; index < input.size(); ++index) {
+            node = this.find_child(node, (u08)input.data()[index]);
+            if (node == 0) {
+                break;
+            }
+            if (this.nodes[node].terminal) {
+                best.matched = true;
+                best.length = index + 1;
+                best.value = this.nodes[node].value;
+            }
+        }
+        return best;
+    }
+
+    fn lookup(this, std::string_view input) -> trie_match<value_t> {
+        trie_match<value_t> result = this.lookup_longest(input);
+        result.matched = result.matched && result.length == input.size();
+        return result;
+    }
+
+  private:
+    fn find_child(this, i32 node, u08 character) -> i32 {
+        i32 edge = this.nodes[node].first_edge;
+        while (edge != 0) {
+            if (this.edges[edge].character == character) {
+                return this.edges[edge].target;
+            }
+            edge = this.edges[edge].next;
+        }
+        return 0;
+    }
+
+    typed_pool<trie_node<value_t>> nodes;
+    typed_pool<trie_edge> edges;
+}

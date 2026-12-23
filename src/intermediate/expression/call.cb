@@ -1,0 +1,147 @@
+include "../../ir/module.cb";
+include "../../frontend/ast/syntax.cb";
+include "../context.cb";
+include "../type.cb";
+include "expression.cb";
+include "../../core/typed_pool.cb";
+
+import "../context.cb";
+import "../type.cb";
+import "expression.cb";
+import "../../core/typed_pool.cb";
+import "../../frontend/ast/syntax.cb";
+import "../../ir/module.cb";
+
+fn argument_id(typed_pool<typed_value>& arguments, i32 index) -> i32 {
+    if (index >= arguments.size()) {
+        return -1;
+    }
+    return arguments[index].value;
+}
+
+fn construct(mut lowering_context& context, i32 type, typed_pool<typed_value>& arguments) -> typed_value {
+    i32 width = component_count(context, type);
+    if (width == 0) {
+        diagnose(@context, "only scalar and vector constructors are supported");
+        return typed_value();
+    }
+    i32 count = arguments.size();
+    i32 value = -1;
+    if (count == 0) {
+        value = append_instruction(@context, opcode::zero, type, -1, -1, -1, -1);
+        return typed_value(type, value, false);
+    }
+    if (width == 1) {
+        if (count != 1 || component_count(context, arguments[0].type) != 1) {
+            diagnose(@context, "invalid scalar conversion");
+            return typed_value();
+        }
+        value = append_instruction(@context, opcode::convert, type, arguments[0].value, -1, -1, -1);
+        return typed_value(type, value, false);
+    }
+
+    i32 total = 0;
+    i32 element = component_type(context, type);
+    for (i32 index = 0; index < count; ++index) {
+        if (component_type(context, arguments[index].type) != element) {
+            diagnose(@context, "vector constructor component type mismatch");
+            return typed_value();
+        }
+        total += component_count(context, arguments[index].type);
+    }
+    if (total != width && !(count == 1 && total == 1)) {
+        diagnose(@context, "wrong number of vector components");
+        return typed_value();
+    }
+    value = append_instruction(@context, opcode::construct, type,
+        argument_id(arguments, 0), argument_id(arguments, 1),
+        argument_id(arguments, 2), argument_id(arguments, 3));
+    return typed_value(type, value, false);
+}
+
+fn intrinsic(mut lowering_context& context, i32 name, typed_pool<typed_value>& arguments) -> typed_value {
+    if (arguments.size() != 2 || arguments[0].type != arguments[1].type) {
+        diagnose(@context, "intrinsic requires matching operand types");
+        return typed_value();
+    }
+    i32 type = arguments[0].type;
+    opcode operation = opcode::maximum;
+    i32 result = type;
+    if (name == context.symbols.dot) {
+        if (context.ir.types[type].kind != type_kind::vector
+            || component_type(context, type) != context.primitives.floating) {
+            diagnose(@context, "dot requires floating vectors");
+            return typed_value();
+        }
+        operation = opcode::dot;
+        result = context.primitives.floating;
+    } else if (!is_numeric(context, type)) {
+        diagnose(@context, "max requires numeric operands");
+        return typed_value();
+    }
+    i32 value = append_instruction(@context, operation, result,
+        argument_id(arguments, 0), argument_id(arguments, 1), -1, -1);
+    return typed_value(result, value, false);
+}
+
+fn resolve_overload(lowering_context& context, i32 name, typed_pool<typed_value>& arguments) -> i32 {
+    if (!context.functions.contains(name)) {
+        return -1;
+    }
+    i32 candidate = context.functions[name];
+    while (candidate >= 0) {
+        ir_function& function = context.ir.functions[candidate];
+        if (function.stage == shader_stage::helper && function.parameter_count == arguments.size()) {
+            bool match = true;
+            for (i32 index = 0; index < arguments.size(); ++index) {
+                if (context.ir.locals[function.first_local + index].type != arguments[index].type) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return candidate;
+            }
+        }
+        candidate = function.previous_overload;
+    }
+    return -1;
+}
+
+export fn lower_call(mut lowering_context& context, i32 node) -> typed_value {
+    syntax_node& syntax = context.syntax.nodes[node];
+    typed_pool<typed_value> arguments;
+    i32 argument = syntax.first;
+    while (argument != 0 && !context.diagnostics.failed()) {
+        i32 index = @arguments.append();
+        arguments[index] = load_value(@context, lower_expression(@context, argument));
+        argument = context.syntax.nodes[argument].next;
+    }
+    if (context.diagnostics.failed()) {
+        return typed_value();
+    }
+    context.current_node = node;
+    if (syntax.type != 0) {
+        i32 type = resolve_type(@context, syntax.type);
+        if (type >= 0) {
+            return construct(@context, type, arguments);
+        }
+        return typed_value();
+    }
+    if (syntax.name == context.symbols.dot || syntax.name == context.symbols.maximum) {
+        return intrinsic(@context, syntax.name, arguments);
+    }
+    i32 candidate = resolve_overload(context, syntax.name, arguments);
+    if (candidate < 0) {
+        diagnose(@context, "unknown function or unsupported overload");
+        return typed_value();
+    }
+    ir_function& function = context.ir.functions[candidate];
+    if (arguments.size() > 3 || function.result == context.primitives.void_type) {
+        diagnose(@context, "the current IR call format supports three arguments and a non-void result");
+        return typed_value();
+    }
+    i32 value = append_instruction(@context, opcode::call, function.result, candidate,
+        argument_id(arguments, 0), argument_id(arguments, 1), argument_id(arguments, 2));
+    return typed_value(function.result, value, false);
+}

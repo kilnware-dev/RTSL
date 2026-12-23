@@ -1,0 +1,137 @@
+include "../ast/native_types.cb";
+include "../ast/syntax.cb";
+include "../token.cb";
+include "../source.cb";
+include "parser.cb";
+include "type.cb";
+
+import "parser.cb";
+import "type.cb";
+import "../source.cb";
+import "../token.cb";
+import "../ast/syntax.cb";
+import "../ast/native_types.cb";
+
+fn precedence(token_kind kind) -> i32 {
+    switch (kind) {
+        case token_kind::punc_equalequal:
+        case token_kind::punc_exclamationequal: return 1;
+        case token_kind::punc_lchevron:
+        case token_kind::punc_rchevron:
+        case token_kind::punc_lchevron_equal:
+        case token_kind::punc_rchevron_equal: return 2;
+        case token_kind::punc_plus:
+        case token_kind::punc_minus: return 3;
+        case token_kind::punc_star:
+        case token_kind::punc_slash: return 4;
+        default: return 0;
+    }
+}
+
+fn parse_call(mut parser& state, source_file& source, i32 callee, i32 type) -> i32 {
+    i32 node = @state.tree.add(syntax_kind::call, state.cursor);
+    state.tree.nodes[node].name = callee;
+    state.tree.nodes[node].type = type;
+    i32 first = 0;
+    i32 last = 0;
+    expect(@state, source, token_kind::punc_lparen, "expected opening parenthesis");
+    if (!take(@state, source, token_kind::punc_rparen)) {
+        while (!state.diagnostics.failed()) {
+            i32 argument = parse_expression(@state, source, 1);
+            @state.tree.append(@first, @last, argument);
+            if (take(@state, source, token_kind::punc_rparen)) {
+                break;
+            }
+            expect(@state, source, token_kind::punc_comma, "expected argument separator");
+        }
+    }
+    state.tree.nodes[node].first = first;
+    return node;
+}
+
+fn primary(mut parser& state, source_file& source) -> i32 {
+    if (state.diagnostics.failed()) {
+        return 0;
+    }
+    if (take(@state, source, token_kind::punc_lparen)) {
+        i32 node = parse_expression(@state, source, 1);
+        expect(@state, source, token_kind::punc_rparen, "expected closing parenthesis");
+        return node;
+    }
+    i32 start = state.cursor;
+    token current = source.tokens[start];
+    switch (current.kind) {
+        case token_kind::integer:
+        case token_kind::floating:
+        case token_kind::kw_true:
+        case token_kind::kw_false: {
+            ++state.cursor;
+            return @state.tree.add(syntax_kind::literal, start);
+        }
+        default: break;
+    }
+
+    native_type_kind native = state.natives.lookup(current.symbol);
+    if (native != native_type_kind::none || current.kind == token_kind::kw_bool
+        || current.kind == token_kind::kw_i32 || current.kind == token_kind::kw_u32
+        || current.kind == token_kind::kw_f32) {
+        i32 type = parse_type(@state, source);
+        return parse_call(@state, source, current.symbol, type);
+    }
+
+    i32 symbol = name(@state, source);
+    if (peek(state, source) == token_kind::punc_lparen) {
+        return parse_call(@state, source, symbol, 0);
+    }
+    i32 node = @state.tree.add(syntax_kind::reference, start);
+    state.tree.nodes[node].name = symbol;
+    return node;
+}
+
+fn postfix(mut parser& state, source_file& source) -> i32 {
+    i32 node = primary(@state, source);
+    while (take(@state, source, token_kind::punc_dot)) {
+        i32 member = @state.tree.add(syntax_kind::member, state.cursor);
+        state.tree.nodes[member].first = node;
+        state.tree.nodes[member].name = name(@state, source);
+        node = member;
+    }
+    return node;
+}
+
+fn prefix(mut parser& state, source_file& source) -> i32 {
+    token_kind operation = peek(state, source);
+    if (operation != token_kind::punc_minus && operation != token_kind::punc_exclamation) {
+        return postfix(@state, source);
+    }
+    i32 node = @state.tree.add(syntax_kind::prefix, state.cursor);
+    ++state.cursor;
+    if (enter(@state, source)) {
+        state.tree.nodes[node].first = prefix(@state, source);
+        --state.depth;
+    }
+    state.tree.nodes[node].operation = operation;
+    return node;
+}
+
+export fn parse_expression(mut parser& state, source_file& source, i32 minimum) -> i32 {
+    if (state.diagnostics.failed() || !enter(@state, source)) {
+        return 0;
+    }
+    i32 left = prefix(@state, source);
+    while (!state.diagnostics.failed()) {
+        token_kind operation = peek(state, source);
+        i32 rank = precedence(operation);
+        if (rank < minimum) {
+            break;
+        }
+        i32 node = @state.tree.add(syntax_kind::binary, state.cursor);
+        ++state.cursor;
+        state.tree.nodes[node].operation = operation;
+        state.tree.nodes[node].first = left;
+        state.tree.nodes[node].second = parse_expression(@state, source, rank + 1);
+        left = node;
+    }
+    --state.depth;
+    return left;
+}

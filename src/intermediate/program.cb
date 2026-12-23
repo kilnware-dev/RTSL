@@ -1,0 +1,47 @@
+include "../frontend/ast/syntax.cb";
+include "../frontend/source.cb";
+include "context.cb";
+include "type.cb";
+include "declaration.cb";
+include "function.cb";
+include "linker.cb";
+
+import "context.cb";
+import "type.cb";
+import "declaration.cb";
+import "function.cb";
+import "linker.cb";
+import "../frontend/source.cb";
+import "../frontend/ast/syntax.cb";
+
+export fn lower_program(mut lowering_context& context, mut source_file& source) -> bool {
+    initialize_types(@context, @source);
+    i32 declaration = context.syntax.nodes[context.syntax.root].first;
+    while (declaration != 0 && !context.diagnostics.failed()) {
+        context.current_node = declaration;
+        syntax_node& entry = context.syntax.nodes[declaration];
+        switch (entry.kind) {
+            case syntax_kind::record: {
+                lower_record(@context, declaration);
+                break;
+            }
+            case syntax_kind::uniform: {
+                lower_uniform(@context, declaration);
+                break;
+            }
+            case syntax_kind::function: {
+                lower_function(@context, declaration);
+                break;
+            }
+            default: {
+                diagnose(@context, "invalid declaration");
+                break;
+            }
+        }
+        declaration = entry.next;
+    }
+    if (!context.diagnostics.failed()) {
+        link_stages(@context);
+    }
+    return !context.diagnostics.failed();
+}

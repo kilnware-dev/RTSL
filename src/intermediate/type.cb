@@ -1,0 +1,167 @@
+include "../ir/module.cb";
+include "../frontend/ast/native_types.cb";
+include "../frontend/ast/syntax.cb";
+include "../frontend/token.cb";
+include "../frontend/source.cb";
+include "context.cb";
+include <std>;
+
+import "context.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../frontend/ast/syntax.cb";
+import "../frontend/ast/native_types.cb";
+import "../ir/module.cb";
+import <std::string_view>;
+
+export fn add_type(mut lowering_context& context, type_kind kind, i32 element, i32 width, i32 name) -> i32 {
+    i32 id = @context.ir.types.append();
+    mut ir_type& entry = context.ir.types[id];
+    entry.kind = kind;
+    entry.element = element;
+    entry.width = width;
+    entry.name = name;
+    entry.base = -1;
+    if (name != 0) {
+        @context.types.insert(name, id);
+    }
+    return id;
+}
+
+export fn composite(mut lowering_context& context, type_kind kind, i32 element, i32 width) -> i32 {
+    for (i32 index = 0; index < context.ir.types.size(); ++index) {
+        ir_type& entry = context.ir.types[index];
+        if (entry.kind == kind && entry.element == element && entry.width == width) {
+            return index;
+        }
+    }
+    return add_type(@context, kind, element, width, 0);
+}
+
+fn primitive(mut lowering_context& context, mut source_file& source,
+             char* name, type_kind kind) -> i32 {
+    i32 symbol = @source.identifiers.intern(std::string_view(name));
+    i32 id = add_type(@context, kind, -1, 0, 0);
+    @context.types.insert(symbol, id);
+    return id;
+}
+
+export fn initialize_types(mut lowering_context& context, mut source_file& source) {
+    context.primitives.void_type = primitive(@context, @source, "void", type_kind::void_type);
+    context.primitives.boolean = primitive(@context, @source, "bool", type_kind::boolean);
+    context.primitives.signed_integer = primitive(@context, @source, "i32", type_kind::signed_integer);
+    context.primitives.unsigned_integer = primitive(@context, @source, "u32", type_kind::unsigned_integer);
+    context.primitives.floating = primitive(@context, @source, "f32", type_kind::floating);
+    context.symbols.stage = @source.identifiers.intern(std::string_view("stage"));
+    context.symbols.vertex = @source.identifiers.intern(std::string_view("vertex"));
+    context.symbols.fragment = @source.identifiers.intern(std::string_view("fragment"));
+    context.symbols.position = @source.identifiers.intern(std::string_view("position"));
+    context.symbols.position_type = @source.identifiers.intern(std::string_view("Position"));
+    i32 x = @source.identifiers.intern(std::string_view("x"));
+    @context.vector_components.insert(x, 0);
+    i32 y = @source.identifiers.intern(std::string_view("y"));
+    @context.vector_components.insert(y, 1);
+    i32 z = @source.identifiers.intern(std::string_view("z"));
+    @context.vector_components.insert(z, 2);
+    i32 w = @source.identifiers.intern(std::string_view("w"));
+    @context.vector_components.insert(w, 3);
+    context.symbols.dot = @source.identifiers.intern(std::string_view("dot"));
+    context.symbols.maximum = @source.identifiers.intern(std::string_view("max"));
+
+    i32 vector = composite(@context, type_kind::vector, context.primitives.floating, 4);
+    i32 position = add_type(@context, type_kind::record, -1, 0, context.symbols.position_type);
+    i32 field = @context.ir.fields.append();
+    context.ir.fields[field].name = context.symbols.position;
+    context.ir.fields[field].type = vector;
+    context.ir.fields[field].position = true;
+    context.ir.types[position].first_field = field;
+    context.ir.types[position].field_count = 1;
+}
+
+// Named types are resolved through the interned-symbol map, not source text.
+export fn resolve_type(mut lowering_context& context, i32 node) -> i32 {
+    if (node == 0) {
+        return context.primitives.void_type;
+    }
+    context.current_node = node;
+    syntax_node& syntax = context.syntax.nodes[node];
+    native_type_kind native = context.natives.lookup(syntax.name);
+    i32 width = 0;
+    switch (native) {
+        case native_type_kind::none: {
+            if (context.types.contains(syntax.name)) {
+                return context.types[syntax.name];
+            }
+            diagnose(@context, "unknown type");
+            return -1;
+        }
+        case native_type_kind::vector: {
+            if (syntax.value_count == 0) {
+                diagnose(@context, "vector width is required");
+                return -1;
+            }
+            std::string_view spelling = context.source.spelling(syntax.value_first);
+            if (spelling.size() == 1) {
+                width = (i32)(u08)spelling.data()[0] - 48;
+            }
+            break;
+        }
+        case native_type_kind::fixed_vector: {
+            width = context.natives.width(syntax.name);
+            break;
+        }
+        case native_type_kind::matrix4: {
+            return composite(@context, type_kind::matrix, context.primitives.floating, 4);
+        }
+    }
+    if (width < 2 || width > 4) {
+        diagnose(@context, "unsupported vector width");
+        return -1;
+    }
+    i32 element = context.primitives.floating;
+    if (syntax.second != 0) {
+        element = resolve_type(@context, syntax.second);
+    }
+    if (element < 0 || !is_scalar(context, element)) {
+        diagnose(@context, "unsupported vector element type");
+        return -1;
+    }
+    return composite(@context, type_kind::vector, element, width);
+}
+
+export fn is_scalar(lowering_context& context, i32 type) -> bool {
+    if (type < 0) {
+        return false;
+    }
+    type_kind kind = context.ir.types[type].kind;
+    return kind == type_kind::boolean || kind == type_kind::signed_integer
+        || kind == type_kind::unsigned_integer || kind == type_kind::floating;
+}
+
+export fn is_numeric_scalar(lowering_context& context, i32 type) -> bool {
+    return is_scalar(context, type) && type != context.primitives.boolean;
+}
+
+export fn component_type(lowering_context& context, i32 type) -> i32 {
+    if (is_scalar(context, type)) {
+        return type;
+    }
+    if (type >= 0 && context.ir.types[type].kind == type_kind::vector) {
+        return context.ir.types[type].element;
+    }
+    return -1;
+}
+
+export fn component_count(lowering_context& context, i32 type) -> i32 {
+    if (is_scalar(context, type)) {
+        return 1;
+    }
+    if (type >= 0 && context.ir.types[type].kind == type_kind::vector) {
+        return context.ir.types[type].width;
+    }
+    return 0;
+}
+
+export fn is_numeric(lowering_context& context, i32 type) -> bool {
+    return is_numeric_scalar(context, component_type(context, type));
+}

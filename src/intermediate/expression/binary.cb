@@ -1,0 +1,97 @@
+include "../../ir/module.cb";
+include "../../frontend/token.cb";
+include "../context.cb";
+include "../type.cb";
+
+import "../context.cb";
+import "../type.cb";
+import "../../frontend/token.cb";
+import "../../ir/module.cb";
+
+fn binary_opcode(token_kind kind) -> opcode {
+    switch (kind) {
+        case token_kind::punc_plus: return opcode::add;
+        case token_kind::punc_minus: return opcode::subtract;
+        case token_kind::punc_star: return opcode::multiply;
+        case token_kind::punc_slash: return opcode::divide;
+        case token_kind::punc_equalequal: return opcode::equal;
+        case token_kind::punc_exclamationequal: return opcode::not_equal;
+        case token_kind::punc_lchevron: return opcode::less;
+        case token_kind::punc_lchevron_equal: return opcode::less_equal;
+        case token_kind::punc_rchevron: return opcode::greater;
+        case token_kind::punc_rchevron_equal: return opcode::greater_equal;
+        default: return opcode::invalid;
+    }
+}
+
+fn is_comparison(opcode operation) -> bool {
+    switch (operation) {
+        case opcode::equal:
+        case opcode::not_equal:
+        case opcode::less:
+        case opcode::less_equal:
+        case opcode::greater:
+        case opcode::greater_equal: return true;
+        default: return false;
+    }
+}
+
+fn comparison_result(lowering_context& context, opcode operation, i32 left, i32 right) -> i32 {
+    if (left != right) {
+        return -1;
+    }
+    if (is_numeric_scalar(context, left)) {
+        return context.primitives.boolean;
+    }
+    if (left == context.primitives.boolean && (operation == opcode::equal || operation == opcode::not_equal)) {
+        return context.primitives.boolean;
+    }
+    return -1;
+}
+
+fn arithmetic_result(lowering_context& context, opcode operation, i32 left, i32 right) -> i32 {
+    if (left == right && is_numeric(context, left)) {
+        return left;
+    }
+    if (operation != opcode::multiply && operation != opcode::divide) {
+        return -1;
+    }
+
+    ir_type& lhs = context.ir.types[left];
+    ir_type& rhs = context.ir.types[right];
+    if (lhs.kind == type_kind::vector && lhs.element == right && is_numeric_scalar(context, right)) {
+        return left;
+    }
+    if (operation != opcode::multiply || rhs.kind != type_kind::vector) {
+        return -1;
+    }
+    if (is_numeric_scalar(context, left) && rhs.element == left) {
+        return right;
+    }
+    if (lhs.kind == type_kind::matrix && lhs.element == rhs.element && lhs.width == rhs.width
+        && lhs.element == context.primitives.floating) {
+        return right;
+    }
+    return -1;
+}
+
+export fn lower_binary(mut lowering_context& context, token_kind kind,
+                       typed_value left, typed_value right) -> typed_value {
+    if (context.diagnostics.failed() || left.type < 0 || right.type < 0) {
+        return typed_value();
+    }
+    opcode operation = binary_opcode(kind);
+    i32 result = -1;
+    if (is_comparison(operation)) {
+        result = comparison_result(context, operation, left.type, right.type);
+    } else {
+        result = arithmetic_result(context, operation, left.type, right.type);
+    }
+    if (result < 0) {
+        diagnose(@context, "unsupported binary operand types");
+        return typed_value();
+    }
+
+    i32 value = append_instruction(@context, operation, result, left.value, right.value, -1, -1);
+    return typed_value(result, value, false);
+}

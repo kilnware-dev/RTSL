@@ -1,0 +1,6 @@
+export class source_span {
+    usize offset;
+    usize length;
+    usize line;
+    usize column;
+}

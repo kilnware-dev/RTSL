@@ -1,0 +1,78 @@
+include "../ast/syntax.cb";
+include "../token.cb";
+include "../source.cb";
+include "parser.cb";
+include "expression.cb";
+include "type.cb";
+
+import "parser.cb";
+import "expression.cb";
+import "type.cb";
+import "../source.cb";
+import "../token.cb";
+import "../ast/syntax.cb";
+
+export fn parse_block(mut parser& state, source_file& source) -> i32 {
+    if (!enter(@state, source)) {
+        return 0;
+    }
+    i32 node = @state.tree.add(syntax_kind::block, state.cursor);
+    expect(@state, source, token_kind::punc_lbrace, "expected block");
+    i32 first = 0;
+    i32 last = 0;
+    while (!state.diagnostics.failed() && !take(@state, source, token_kind::punc_rbrace)) {
+        i32 statement = parse_statement(@state, source);
+        @state.tree.append(@first, @last, statement);
+    }
+    state.tree.nodes[node].first = first;
+    --state.depth;
+    return node;
+}
+
+fn parse_statement(mut parser& state, source_file& source) -> i32 {
+    i32 start = state.cursor;
+    if (take(@state, source, token_kind::kw_return)) {
+        i32 node = @state.tree.add(syntax_kind::return_statement, start);
+        if (peek(state, source) != token_kind::punc_semicolon) {
+            state.tree.nodes[node].first = parse_expression(@state, source, 1);
+        }
+        expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
+        return node;
+    }
+
+    token_kind kind = peek(state, source);
+    if (kind == token_kind::kw_if || kind == token_kind::kw_while) {
+        ++state.cursor;
+        syntax_kind syntax = syntax_kind::conditional;
+        if (kind == token_kind::kw_while) {
+            syntax = syntax_kind::while_statement;
+        }
+        i32 node = @state.tree.add(syntax, start);
+        expect(@state, source, token_kind::punc_lparen, "expected condition");
+        state.tree.nodes[node].first = parse_expression(@state, source, 1);
+        expect(@state, source, token_kind::punc_rparen, "expected closing parenthesis");
+        state.tree.nodes[node].second = parse_block(@state, source);
+        if (kind == token_kind::kw_if && take(@state, source, token_kind::kw_else)) {
+            state.tree.nodes[node].third = parse_block(@state, source);
+        }
+        return node;
+    }
+
+    if (is_type_start(state, source)) {
+        i32 node = @state.tree.add(syntax_kind::variable, start);
+        state.tree.nodes[node].type = parse_type(@state, source);
+        state.tree.nodes[node].name = name(@state, source);
+        if (take(@state, source, token_kind::punc_equal)) {
+            state.tree.nodes[node].first = parse_expression(@state, source, 1);
+        }
+        expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
+        return node;
+    }
+
+    i32 node = @state.tree.add(syntax_kind::assignment, start);
+    state.tree.nodes[node].first = parse_expression(@state, source, 1);
+    expect(@state, source, token_kind::punc_equal, "expected assignment");
+    state.tree.nodes[node].second = parse_expression(@state, source, 1);
+    expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
+    return node;
+}

@@ -1,0 +1,32 @@
+include "typed_pool.cb";
+
+import "typed_pool.cb";
+
+template<typename value_t>
+class symbol_entry {
+    bool present;
+    value_t value;
+}
+
+export template<typename value_t>
+class symbol_map {
+  public:
+    fn contains(this, i32 symbol) -> bool {
+        return symbol > 0 && symbol < this.entries.size() && this.entries[symbol].present;
+    }
+
+    fn operator[](this, i32 symbol) -> value_t {
+        return this.entries[symbol].value;
+    }
+
+    fn insert(mut this, i32 symbol, value_t value) {
+        while (this.entries.size() <= symbol) {
+            @this.entries.append();
+        }
+        this.entries[symbol].present = true;
+        this.entries[symbol].value = value;
+    }
+
+  private:
+    typed_pool<symbol_entry<value_t>> entries;
+}

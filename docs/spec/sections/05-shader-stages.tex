@@ -1,0 +1,36 @@
+\section{Shader Stages}
+\provision
+The initial stage set comprises vertex, geometry and fragment stages. Tessellation and compute stages are outside the initial baseline.
+\provision
+A stage entry is identified by the \code{stage} attribute on a function declaration. Stage interfaces are expressed using function parameters and results rather than requiring global input and output variables.
+\subsection{Position}
+\provision
+The standard-library type \code{Position} represents the distinguished position interface. Inheritance from this type provides the corresponding shader position semantics; no builtin member attribute is required. The semantic identity of the standard-library declaration, rather than its spelling alone, identifies this interface.
+\begin{example}
+\begin{cbcode}
+struct Point {
+    vec3 position;
+    vec3 color;
+};
+
+struct Vertex : Position {
+    vec3 color;
+};
+
+#[stage : vertex]
+fn main(Point point) -> Vertex {
+    Vertex result;
+    result.position = vec4(point.position, 1.0);
+    result.color = point.color;
+    return result;
+}
+
+#[stage : fragment]
+fn main(Vertex vertex) -> vec4 {
+    return vec4(vertex.color, 1.0);
+}
+\end{cbcode}
+\end{example}
+\begin{openitem}
+Stage selection, interface matching, interpolation, geometry emission, primitive topology and the complete set of distinguished interface types remain to be specified.
+\end{openitem}

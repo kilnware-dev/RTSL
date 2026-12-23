@@ -1,0 +1,5023 @@
+diff --git a/docs/ir/format.txt b/docs/ir/format.txt
+index aed65f9..5b6fba4 100644
+--- a/docs/ir/format.txt
++++ b/docs/ir/format.txt
+@@ -9,8 +9,9 @@ Build rtslc with the existing cinnabar.yaml project, then run:
+ 
+     rtslc input.rtsl -o output.rtslir
+ 
+-The compiler reads one translation unit. Parsing performs semantic
+-checks and lowers directly to IR; a structural verifier runs before
++The compiler reads one translation unit. The lexer interns identifiers and recognizes punctuators through a trie.
++The parser builds a retained syntax tree; the intermediate pass checks
++types and lowers that tree to IR. A structural verifier runs before
+ serialization. No output file is opened on a source or verifier error.
+ Usage errors return 2; compilation and I/O errors return 1. Diagnostics
+ currently go to standard output. Existing output is not removed on error.
+@@ -136,9 +137,13 @@ Initial subset and limits
+   syntax, full Cinnabar declaration syntax, imports, texture/sampler
+   resources, interpolation, CBI, or backend transpilation in this milestone.
+   This is not a complete implementation of the language specification.
+-- Bounded arenas: 16 KiB source, 4095 non-EOF tokens, 128 types,
+-  512 fields, 128 uniforms, 128 functions, 1024 locals, 4096 instructions,
+-  1024 interface rows and 1024 attributes. Nesting limit 64.
++- Source text uses std::string and count-based views. Tokens, syntax nodes
++  and IR records use growing typed arenas with stable references, bounded
++  by memory and the signed 32-bit artifact ID representation rather than
++  fixed source/table capacities. Recursive syntax and lowering depth are
++  limited to 128 levels. The v1 instruction operand schema is unchanged.
++  Allocation failure in an internal arena is fatal; source read failure
++  is reported through the driver.
+ 
+ Tests
+ -----
+@@ -150,3 +155,21 @@ attribute retention, matrix/vector lowering, helpers, control flow, and
+ rejection of malformed or ill-typed source. The fixture adapts the Rutile
+ triangle shader to the subset (explicit member assignments rather than
+ a user-defined constructor).
++
++Implementation organization
++---------------------------
++
++core                arena allocation, typed pools, identifier interning,
++                    symbol maps, trie, source spans and diagnostics
++frontend            source files and tokens
++frontend/lexer      lexical scanning and recognition tables
++frontend/parser     retained syntax construction, split by grammar category
++frontend/ast        syntax nodes and native type-name registry
++intermediate        symbol/type resolution, declaration and expression
++                    lowering, statement lowering, interface allocation
++ir                  typed records, artifact writer and structural verifier
++driver              command-line parsing and compilation session
++
++No forwards are used for Cinnabar functions defined in the project;
++source registration and ordinary imports handle circular dependencies.
++The shader language subset and external artifact format remain unchanged.
+diff --git a/src/compiler.cb b/src/compiler.cb
+deleted file mode 100644
+index 7f0bd45..0000000
+--- a/src/compiler.cb
++++ /dev/null
+@@ -1,766 +0,0 @@
+-include "lexer.cb";
+-include "ir.cb";
+-import "lexer.cb";
+-import "ir.cb";
+-
+-export class Compiler {
+-    Source source;
+-    IrModule ir;
+-    mut void* diagnostic;
+-    i32 current_function;
+-    i32 depth;
+-}
+-
+-class Expr {
+-    i32 type;
+-    i32 value;
+-    bool address;
+-}
+-
+-fn fail(mut Compiler& c, char* message) {
+-    if (c.source.failed) { return; }
+-    c.source.failed = true;
+-    Token t = c.source.tokens[c.source.cursor];
+-    write_number(c.diagnostic, t.line);
+-    write_char(58, c.diagnostic);
+-    write_number(c.diagnostic, t.column);
+-    write_text(": error: ", c.diagnostic);
+-    write_text(message, c.diagnostic);
+-    write_char(10, c.diagnostic);
+-}
+-fn is(Compiler& c, char* spelling) -> bool {
+-    return token_is(c.source, c.source.cursor, spelling);
+-}
+-fn take(mut Compiler& c, char* spelling) -> discard bool {
+-    if (c.source.failed || !is(c, spelling)) { return false; }
+-    ++c.source.cursor;
+-    return true;
+-}
+-fn expect(mut Compiler& c, char* spelling) {
+-    if (take(@c, spelling)) { return; }
+-    fail(@c, "unexpected token; expected:");
+-    write_text(spelling, c.diagnostic);
+-    write_char(10, c.diagnostic);
+-}
+-fn identifier(mut Compiler& c) -> i32 {
+-    if (c.source.failed) { return -1; }
+-    i32 id = c.source.cursor;
+-    if (c.source.tokens[id].kind != 1) { fail(@c, "expected identifier"); return -1; }
+-    ++c.source.cursor;
+-    return id;
+-}
+-fn name_matches(Compiler& c, i32 a, i32 b) -> bool {
+-    if (a == -2) { return b == -2 || token_is(c.source, b, "position"); }
+-    if (a == -3) { return b == -3 || token_is(c.source, b, "Position"); }
+-    return same_token(c.source, a, b);
+-}
+-fn add_type(mut Compiler& c, i32 kind, i32 element, i32 width, i32 name) -> discard i32 {
+-    if (c.ir.type_count >= 128) { fail(@c, "type limit exceeded"); return 0; }
+-    i32 id = c.ir.type_count;
+-    ++c.ir.type_count;
+-    c.ir.types[id].kind = kind;
+-    c.ir.types[id].element = element;
+-    c.ir.types[id].width = width;
+-    c.ir.types[id].name = name;
+-    c.ir.types[id].base = -1;
+-    return id;
+-}
+-fn composite(mut Compiler& c, i32 kind, i32 element, i32 width) -> i32 {
+-    for (i32 i = 0; i < c.ir.type_count; ++i) {
+-        if (c.ir.types[i].kind == kind && c.ir.types[i].element == element
+-            && c.ir.types[i].width == width) { return i; }
+-    }
+-    return add_type(@c, kind, element, width, -1);
+-}
+-fn add_field(mut Compiler& c, i32 record, i32 name, i32 type, i32 position) {
+-    if (c.source.failed) { return; }
+-    IrType t = c.ir.types[record];
+-    for (i32 i = 0; i < t.field_count; ++i) {
+-        if (name_matches(c, c.ir.fields[t.first_field + i].name, name)) {
+-            fail(@c, "duplicate record member"); return;
+-        }
+-    }
+-    if (c.ir.field_count >= 512) { fail(@c, "member limit exceeded"); return; }
+-    i32 id = c.ir.field_count;
+-    c.ir.fields[id].name = name;
+-    c.ir.fields[id].type = type;
+-    c.ir.fields[id].position = position;
+-    ++c.ir.field_count;
+-    ++c.ir.types[record].field_count;
+-}
+-fn initialize(mut Compiler& c) {
+-    c.current_function = -1;
+-    for (i32 kind = 0; kind <= 4; ++kind) { add_type(@c, kind, -1, 0, -1); }
+-    i32 v = composite(@c, 5, 4, 4);
+-    i32 p = add_type(@c, 7, -1, 0, -3);
+-    add_field(@c, p, -2, v, 1);
+-}
+-fn named_type(Compiler& c, i32 name) -> i32 {
+-    if (token_is(c.source, name, "void")) { return 0; }
+-    if (token_is(c.source, name, "bool")) { return 1; }
+-    if (token_is(c.source, name, "i32")) { return 2; }
+-    if (token_is(c.source, name, "u32")) { return 3; }
+-    if (token_is(c.source, name, "f32")) { return 4; }
+-    for (i32 i = 5; i < c.ir.type_count; ++i) {
+-        if (c.ir.types[i].kind == 7 && name_matches(c, c.ir.types[i].name, name)) { return i; }
+-    }
+-    return -1;
+-}
+-fn vector_width(Compiler& c, i32 name) -> i32 {
+-    if (token_is(c.source, name, "vec")) { return 0; }
+-    if (token_is(c.source, name, "vec2")) { return 2; }
+-    if (token_is(c.source, name, "vec3")) { return 3; }
+-    if (token_is(c.source, name, "vec4")) { return 4; }
+-    return -1;
+-}
+-fn type_start(Compiler& c, i32 name) -> bool {
+-    return named_type(c, name) >= 0 || vector_width(c, name) >= 0
+-        || token_is(c.source, name, "mat4");
+-}
+-fn parse_type(mut Compiler& c) -> i32 {
+-    i32 name = identifier(@c);
+-    if (c.source.failed) { return 0; }
+-    i32 width = vector_width(c, name);
+-    if (width >= 0) {
+-        i32 element = 4;
+-        if (width == 0) {
+-            expect(@c, "<");
+-            if (take(@c, "2")) { width = 2; }
+-            else if (take(@c, "3")) { width = 3; }
+-            else if (take(@c, "4")) { width = 4; }
+-            else { fail(@c, "expected vector width 2, 3 or 4"); return 0; }
+-            if (take(@c, ",")) { i32 element_name = identifier(@c); element = named_type(c, element_name); }
+-            expect(@c, ">");
+-        } else if (take(@c, "<")) {
+-            i32 element_name = identifier(@c); element = named_type(c, element_name);
+-            expect(@c, ">");
+-        }
+-        if (element < 1 || element > 4) { fail(@c, "unsupported vector element type"); return 0; }
+-        return composite(@c, 5, element, width);
+-    }
+-    if (token_is(c.source, name, "mat4")) {
+-        return composite(@c, 6, 4, 4);
+-    }
+-    i32 t = named_type(c, name);
+-    if (t < 0) { fail(@c, "unknown or unsupported type"); return 0; }
+-    return t;
+-}
+-// Attributes are ordered raw metadata. No schema or key registry is involved.
+-// The initial lexer supports a single identifier, number or quoted string value,
+-// plus a sign before a numeric value. Compound expressions are future work.
+-fn parse_attributes(mut Compiler& c) -> i32 {
+-    i32 first = c.ir.attribute_count;
+-    while (!c.source.failed && take(@c, "#")) {
+-        expect(@c, "[");
+-        while (!c.source.failed) {
+-            i32 key = identifier(@c);
+-            if (c.source.failed) { break; }
+-            i32 value_first = c.source.cursor;
+-            i32 count = 0;
+-            if (take(@c, ":")) {
+-                value_first = c.source.cursor;
+-                bool signed_value = take(@c, "-") || take(@c, "+");
+-                i32 kind = c.source.tokens[c.source.cursor].kind;
+-                if (kind < 1 || kind == 4 || (signed_value && kind != 2 && kind != 3)) {
+-                    fail(@c, "unsupported attribute value in initial frontend"); break;
+-                }
+-                ++c.source.cursor;
+-                count = c.source.cursor - value_first;
+-            }
+-            if (c.ir.attribute_count >= 1024) { fail(@c, "attribute limit exceeded"); break; }
+-            i32 id = c.ir.attribute_count;
+-            ++c.ir.attribute_count;
+-            c.ir.attributes[id].key = key;
+-            c.ir.attributes[id].value_first = value_first;
+-            c.ir.attributes[id].value_count = count;
+-            if (take(@c, "]")) { break; }
+-            expect(@c, ",");
+-        }
+-    }
+-    return first;
+-}
+-fn attach_attributes(mut Compiler& c, i32 first, i32 end, i32 kind, i32 owner) {
+-    for (i32 i = first; i < end; ++i) {
+-        c.ir.attributes[i].owner_kind = kind;
+-        c.ir.attributes[i].owner = owner;
+-    }
+-}
+-fn stage_for(mut Compiler& c, i32 first, i32 end) -> i32 {
+-    i32 stage = 0;
+-    for (i32 i = first; i < end; ++i) {
+-        IrAttribute a = c.ir.attributes[i];
+-        if (!token_is(c.source, a.key, "stage")) { continue; }
+-        if (stage != 0 || a.value_count != 1) {
+-            fail(@c, "ambiguous or missing stage designation"); return 0;
+-        }
+-        if (token_is(c.source, a.value_first, "vertex")) { stage = 1; }
+-        else if (token_is(c.source, a.value_first, "fragment")) { stage = 2; }
+-        else { fail(@c, "unsupported shader stage"); return 0; }
+-    }
+-    return stage;
+-}
+-fn record_declaration(mut Compiler& c) {
+-    i32 name = identifier(@c);
+-    if (type_start(c, name)) { fail(@c, "duplicate type name"); return; }
+-    i32 base = -1;
+-    if (take(@c, ":")) {
+-        base = parse_type(@c);
+-        if (c.ir.types[base].kind != 7) { fail(@c, "base must be a record"); return; }
+-    }
+-    i32 record = add_type(@c, 7, -1, 0, name);
+-    c.ir.types[record].base = base;
+-    c.ir.types[record].first_field = c.ir.field_count;
+-    if (base >= 0) {
+-        IrType b = c.ir.types[base];
+-        for (i32 i = 0; i < b.field_count; ++i) {
+-            IrField member = c.ir.fields[b.first_field + i];
+-            add_field(@c, record, member.name, member.type, member.position);
+-        }
+-    }
+-    expect(@c, "{");
+-    while (!c.source.failed && !take(@c, "}")) {
+-        i32 first = parse_attributes(@c);
+-        i32 t = parse_type(@c);
+-        i32 member = identifier(@c);
+-        if (t == 0 || c.ir.types[t].kind == 7) {
+-            fail(@c, "only scalar, vector and matrix record fields are supported"); return;
+-        }
+-        expect(@c, ";");
+-        i32 field_id = c.ir.field_count;
+-        add_field(@c, record, member, t, 0);
+-        attach_attributes(@c, first, c.ir.attribute_count, 1, field_id);
+-    }
+-    take(@c, ";");
+-}
+-fn uniform_declaration(mut Compiler& c) {
+-    i32 type = parse_type(@c);
+-    i32 name = identifier(@c);
+-    expect(@c, ";");
+-    if (type == 0 || c.ir.uniform_count >= 128) { fail(@c, "invalid uniform or uniform limit exceeded"); return; }
+-    for (i32 i = 0; i < c.ir.uniform_count; ++i) {
+-        if (same_token(c.source, name, c.ir.uniforms[i].name)) { fail(@c, "duplicate uniform"); return; }
+-    }
+-    i32 id = c.ir.uniform_count;
+-    c.ir.uniforms[id].name = name;
+-    c.ir.uniforms[id].type = type;
+-    c.ir.uniforms[id].binding = id;
+-    ++c.ir.uniform_count;
+-}
+-fn emit(mut Compiler& c, Op opcode, i32 type, i32 a, i32 b, i32 extra, i32 d) -> discard i32 {
+-    if (c.source.failed) { return -1; }
+-    if (c.ir.instruction_count >= 4096) { fail(@c, "instruction limit exceeded"); return -1; }
+-    i32 id = c.ir.instruction_count;
+-    ++c.ir.instruction_count;
+-    c.ir.instructions[id].opcode = (i32)opcode;
+-    c.ir.instructions[id].type = type;
+-    c.ir.instructions[id].a = a;
+-    c.ir.instructions[id].b = b;
+-    c.ir.instructions[id].c = extra;
+-    c.ir.instructions[id].d = d;
+-    return id;
+-}
+-fn expression(i32 type, i32 value, bool address) -> Expr {
+-    Expr e;
+-    e.type = type; e.value = value; e.address = address;
+-    return e;
+-}
+-fn read_value(mut Compiler& c, Expr e) -> Expr {
+-    if (e.address) {
+-        e.value = emit(@c, Op::load, e.type, e.value, -1, -1, -1);
+-        e.address = false;
+-    }
+-    return e;
+-}
+-fn local_id(Compiler& c, i32 name) -> i32 {
+-    for (i32 i = c.ir.local_count - 1; i >= c.ir.functions[c.current_function].first_local; --i) {
+-        if (same_token(c.source, name, c.ir.locals[i].name)) { return i; }
+-    }
+-    return -1;
+-}
+-fn add_local(mut Compiler& c, i32 name, i32 type, bool parameter) -> discard i32 {
+-    if (c.source.failed) { return -1; }
+-    if (type == 0 || local_id(c, name) >= 0 || c.ir.local_count >= 1024) {
+-        fail(@c, "invalid local, duplicate name or local limit exceeded"); return -1;
+-    }
+-    i32 id = c.ir.local_count;
+-    ++c.ir.local_count;
+-    c.ir.locals[id].name = name;
+-    c.ir.locals[id].type = type;
+-    c.ir.locals[id].parameter = parameter;
+-    return id;
+-}
+-fn scalar_numeric(i32 t) -> bool { return t >= 2 && t <= 4; }
+-fn numeric(Compiler& c, i32 t) -> bool {
+-    if (scalar_numeric(t)) { return true; }
+-    return t >= 5 && c.ir.types[t].kind == 5 && scalar_numeric(c.ir.types[t].element);
+-}
+-fn components(Compiler& c, i32 type) -> i32 {
+-    if (type >= 1 && type <= 4) { return 1; }
+-    if (type >= 5 && c.ir.types[type].kind == 5) { return c.ir.types[type].width; }
+-    return 0;
+-}
+-fn component_type(Compiler& c, i32 type) -> i32 {
+-    if (type >= 1 && type <= 4) { return type; }
+-    if (type >= 5 && c.ir.types[type].kind == 5) { return c.ir.types[type].element; }
+-    return -1;
+-}
+-fn parse_expression(mut Compiler& c, i32 minimum) -> Expr;
+-
+-fn call_expression(mut Compiler& c, i32 name, i32 target_type) -> Expr {
+-    Expr[4] args;
+-    i32[4] ids;
+-    for (i32 i = 0; i < 4; ++i) { ids[i] = -1; }
+-    i32 count = 0;
+-    expect(@c, "(");
+-    if (!take(@c, ")")) {
+-        while (!c.source.failed) {
+-            if (count == 4) { fail(@c, "at most four arguments are supported"); break; }
+-            args[count] = read_value(@c, parse_expression(@c, 1));
+-            ids[count] = args[count].value;
+-            ++count;
+-            if (take(@c, ")")) { break; }
+-            expect(@c, ",");
+-        }
+-    }
+-    if (c.source.failed) { return Expr(); }
+-    if (target_type >= 0) {
+-        i32 width = components(c, target_type);
+-        if (width == 0) { fail(@c, "only scalar and vector constructors are supported"); return Expr(); }
+-        if (count == 0) {
+-            return expression(target_type, emit(@c, Op::zero, target_type, -1, -1, -1, -1), false);
+-        }
+-        if (width == 1) {
+-            if (count != 1 || components(c, args[0].type) != 1) {
+-                fail(@c, "invalid scalar conversion"); return Expr();
+-            }
+-            return expression(target_type, emit(@c, Op::convert, target_type, ids[0], -1, -1, -1), false);
+-        }
+-        i32 total = 0;
+-        for (i32 i = 0; i < count; ++i) {
+-            if (component_type(c, args[i].type) != component_type(c, target_type)) {
+-                fail(@c, "vector constructor component type mismatch"); return Expr();
+-            }
+-            total += components(c, args[i].type);
+-        }
+-        if (total != width && !(count == 1 && total == 1)) {
+-            fail(@c, "wrong number of vector components"); return Expr();
+-        }
+-        return expression(target_type, emit(@c, Op::construct, target_type, ids[0], ids[1], ids[2], ids[3]), false);
+-    }
+-    if (token_is(c.source, name, "dot")) {
+-        if (count != 2 || args[0].type != args[1].type || args[0].type < 5
+-            || c.ir.types[args[0].type].kind != 5 || component_type(c, args[0].type) != 4) {
+-            fail(@c, "dot requires matching floating vectors"); return Expr();
+-        }
+-        return expression(4, emit(@c, Op::dot, 4, ids[0], ids[1], -1, -1), false);
+-    }
+-    if (token_is(c.source, name, "max")) {
+-        if (count != 2 || args[0].type != args[1].type || !numeric(c, args[0].type)) {
+-            fail(@c, "max requires matching numeric types"); return Expr();
+-        }
+-        return expression(args[0].type, emit(@c, Op::maximum, args[0].type, ids[0], ids[1], -1, -1), false);
+-    }
+-    for (i32 i = 0; i < c.current_function; ++i) {
+-        IrFunction f = c.ir.functions[i];
+-        if (f.stage != 0 || !same_token(c.source, f.name, name) || f.parameter_count != count) { continue; }
+-        bool match = true;
+-        for (i32 j = 0; j < count; ++j) {
+-            if (c.ir.locals[f.first_local + j].type != args[j].type) { match = false; }
+-        }
+-        if (match) {
+-            // One callee ID and up to three value IDs fit the instruction.
+-            if (count > 3 || f.result == 0) { fail(@c, "helper calls require a result and at most three arguments"); return Expr(); }
+-            return expression(f.result, emit(@c, Op::call, f.result, i, ids[0], ids[1], ids[2]), false);
+-        }
+-    }
+-    fail(@c, "unknown function or unsupported overload");
+-    return Expr();
+-}
+-fn primary(mut Compiler& c) -> Expr {
+-    if (c.source.failed) { return Expr(); }
+-    if (take(@c, "(")) {
+-        Expr e = parse_expression(@c, 1);
+-        expect(@c, ")");
+-        return e;
+-    }
+-    i32 id = c.source.cursor;
+-    i32 kind = c.source.tokens[id].kind;
+-    if (kind == 2 || kind == 3 || is(c, "true") || is(c, "false")) {
+-        i32 type = 1;
+-        if (kind == 2) { type = 2; }
+-        if (kind == 3) { type = 4; }
+-        if (kind == 2) {
+-            i32 n = 0;
+-            Token t = c.source.tokens[id];
+-            for (i32 i = 0; i < t.size; ++i) {
+-                i32 d = c.source.bytes[t.start + i] - 48;
+-                if (n > (2147483647 - d) / 10) { fail(@c, "i32 literal out of range"); return Expr(); }
+-                n = n * 10 + d;
+-            }
+-        }
+-        ++c.source.cursor;
+-        return expression(type, emit(@c, Op::literal, type, id, -1, -1, -1), false);
+-    }
+-    if (type_start(c, id)) {
+-        i32 type = parse_type(@c);
+-        return call_expression(@c, id, type);
+-    }
+-    id = identifier(@c);
+-    if (is(c, "(")) { return call_expression(@c, id, -1); }
+-    i32 local = local_id(c, id);
+-    if (local >= 0) {
+-        i32 type = c.ir.locals[local].type;
+-        return expression(type, emit(@c, Op::local_address, type, local, -1, -1, -1), true);
+-    }
+-    for (i32 i = 0; i < c.ir.uniform_count; ++i) {
+-        if (same_token(c.source, c.ir.uniforms[i].name, id)) {
+-            i32 type = c.ir.uniforms[i].type;
+-            return expression(type, emit(@c, Op::uniform_value, type, i, -1, -1, -1), false);
+-        }
+-    }
+-    fail(@c, "unknown value");
+-    return Expr();
+-}
+-fn postfix(mut Compiler& c) -> Expr {
+-    Expr e = primary(@c);
+-    while (!c.source.failed && take(@c, ".")) {
+-        i32 name = identifier(@c);
+-        if (c.source.failed || e.type <= 0) { return Expr(); }
+-        IrType t = c.ir.types[e.type];
+-        i32 index = -1;
+-        i32 type = -1;
+-        if (t.kind == 7) {
+-            for (i32 i = 0; i < t.field_count; ++i) {
+-                IrField f = c.ir.fields[t.first_field + i];
+-                if (name_matches(c, f.name, name)) { index = i; type = f.type; }
+-            }
+-        } else if (t.kind == 5) {
+-            if (token_is(c.source, name, "x")) { index = 0; }
+-            else if (token_is(c.source, name, "y")) { index = 1; }
+-            else if (token_is(c.source, name, "z")) { index = 2; }
+-            else if (token_is(c.source, name, "w")) { index = 3; }
+-            if (index >= t.width) { index = -1; }
+-            type = t.element;
+-        }
+-        if (index < 0) { fail(@c, "unknown member or unsupported swizzle"); return Expr(); }
+-        Op op = Op::extract;
+-        if (e.address) { op = Op::member_address; }
+-        e = expression(type, emit(@c, op, type, e.value, index, -1, -1), e.address);
+-    }
+-    return e;
+-}
+-fn unary(mut Compiler& c) -> Expr {
+-    if (c.source.failed) { return Expr(); }
+-    if (is(c, "-") || is(c, "!")) {
+-        bool negate = take(@c, "-");
+-        if (!negate) { expect(@c, "!"); }
+-        if (c.depth >= 64) { fail(@c, "expression nesting limit exceeded"); return Expr(); }
+-        ++c.depth;
+-        Expr e = read_value(@c, unary(@c));
+-        --c.depth;
+-        if (c.source.failed) { return Expr(); }
+-        if (negate && numeric(c, e.type)) {
+-            return expression(e.type, emit(@c, Op::negate, e.type, e.value, -1, -1, -1), false);
+-        }
+-        if (!negate && e.type == 1) {
+-            return expression(1, emit(@c, Op::logical_not, 1, e.value, -1, -1, -1), false);
+-        }
+-        fail(@c, "invalid unary operand");
+-        return Expr();
+-    }
+-    return postfix(@c);
+-}
+-fn precedence(Compiler& c) -> i32 {
+-    if (is(c, "==") || is(c, "!=")) { return 1; }
+-    if (is(c, "<") || is(c, ">") || is(c, "<=") || is(c, ">=")) { return 2; }
+-    if (is(c, "+") || is(c, "-")) { return 3; }
+-    if (is(c, "*") || is(c, "/")) { return 4; }
+-    return 0;
+-}
+-fn binary_opcode(Compiler& c) -> Op {
+-    if (is(c, "+")) { return Op::add; }
+-    if (is(c, "-")) { return Op::subtract; }
+-    if (is(c, "*")) { return Op::multiply; }
+-    if (is(c, "/")) { return Op::divide; }
+-    if (is(c, "==")) { return Op::equal; }
+-    if (is(c, "!=")) { return Op::not_equal; }
+-    if (is(c, "<")) { return Op::less; }
+-    if (is(c, "<=")) { return Op::less_equal; }
+-    if (is(c, ">")) { return Op::greater; }
+-    return Op::greater_equal;
+-}
+-fn binary(mut Compiler& c, Op op, Expr left, Expr right) -> Expr {
+-    if (c.source.failed) { return Expr(); }
+-    i32 result = -1;
+-    if ((i32)op >= (i32)Op::equal && (i32)op <= (i32)Op::greater_equal) {
+-        if (left.type == right.type && (scalar_numeric(left.type)
+-            || (left.type == 1 && (op == Op::equal || op == Op::not_equal)))) { result = 1; }
+-    } else if (left.type == right.type && numeric(c, left.type)) {
+-        result = left.type;
+-    } else if (op == Op::multiply || op == Op::divide) {
+-        if (left.type >= 5 && c.ir.types[left.type].kind == 5
+-            && component_type(c, left.type) == right.type && scalar_numeric(right.type)) { result = left.type; }
+-        if (op == Op::multiply && right.type >= 5 && c.ir.types[right.type].kind == 5) {
+-            if (scalar_numeric(left.type) && component_type(c, right.type) == left.type) { result = right.type; }
+-            if (left.type >= 5 && c.ir.types[left.type].kind == 6
+-                && c.ir.types[right.type].width == 4 && component_type(c, right.type) == 4) { result = right.type; }
+-        }
+-    }
+-    if (result < 0) { fail(@c, "unsupported binary operand types"); return Expr(); }
+-    return expression(result, emit(@c, op, result, left.value, right.value, -1, -1), false);
+-}
+-fn parse_expression(mut Compiler& c, i32 minimum) -> Expr {
+-    if (c.source.failed) { return Expr(); }
+-    if (c.depth >= 64) { fail(@c, "expression nesting limit exceeded"); return Expr(); }
+-    ++c.depth;
+-    Expr left = unary(@c);
+-    while (!c.source.failed && precedence(c) >= minimum) {
+-        i32 p = precedence(c);
+-        Op op = binary_opcode(c);
+-        ++c.source.cursor;
+-        left = read_value(@c, left);
+-        Expr right = read_value(@c, parse_expression(@c, p + 1));
+-        left = binary(@c, op, left, right);
+-    }
+-    --c.depth;
+-    return left;
+-}
+-
+-fn statement(mut Compiler& c, bool outer) -> bool;
+-
+-fn block(mut Compiler& c, bool outer) -> bool {
+-    expect(@c, "{");
+-    if (c.depth >= 64) { fail(@c, "block nesting limit exceeded"); return false; }
+-    ++c.depth;
+-    bool terminated = false;
+-    while (!c.source.failed && !take(@c, "}")) {
+-        if (terminated) { fail(@c, "unreachable statement"); break; }
+-        terminated = statement(@c, outer);
+-    }
+-    --c.depth;
+-    return terminated;
+-}
+-fn statement(mut Compiler& c, bool outer) -> bool {
+-    if (take(@c, "return")) {
+-        i32 result = c.ir.functions[c.current_function].result;
+-        i32 value = -1;
+-        if (!is(c, ";")) {
+-            Expr e = read_value(@c, parse_expression(@c, 1));
+-            if (e.type != result || result == 0) { fail(@c, "return type mismatch"); return false; }
+-            value = e.value;
+-        } else if (result != 0) { fail(@c, "missing return value"); return false; }
+-        expect(@c, ";");
+-        emit(@c, Op::ret, 0, value, -1, -1, -1);
+-        return true;
+-    }
+-    if (take(@c, "if")) {
+-        expect(@c, "(");
+-        Expr condition = read_value(@c, parse_expression(@c, 1));
+-        expect(@c, ")");
+-        if (condition.type != 1) { fail(@c, "if condition must be bool"); return false; }
+-        i32 skip = emit(@c, Op::branch_false, 0, condition.value, -1, -1, -1);
+-        bool yes_returns = block(@c, false);
+-        if (c.source.failed) { return false; }
+-        if (take(@c, "else")) {
+-            i32 jump = -1;
+-            if (!yes_returns) { jump = emit(@c, Op::branch, 0, -1, -1, -1, -1); }
+-            if (c.source.failed) { return false; }
+-            c.ir.instructions[skip].b = c.ir.instruction_count;
+-            bool no_returns = block(@c, false);
+-            if (c.source.failed) { return false; }
+-            if (jump >= 0) { c.ir.instructions[jump].a = c.ir.instruction_count; }
+-            return yes_returns && no_returns;
+-        }
+-        c.ir.instructions[skip].b = c.ir.instruction_count;
+-        return false;
+-    }
+-    if (take(@c, "while")) {
+-        i32 head = c.ir.instruction_count;
+-        expect(@c, "(");
+-        Expr condition = read_value(@c, parse_expression(@c, 1));
+-        expect(@c, ")");
+-        if (condition.type != 1) { fail(@c, "while condition must be bool"); return false; }
+-        i32 skip = emit(@c, Op::branch_false, 0, condition.value, -1, -1, -1);
+-        bool returns = block(@c, false);
+-        if (c.source.failed) { return false; }
+-        if (!returns) { emit(@c, Op::branch, 0, head, -1, -1, -1); }
+-        if (c.source.failed) { return false; }
+-        c.ir.instructions[skip].b = c.ir.instruction_count;
+-        return false;
+-    }
+-    if (type_start(c, c.source.cursor)) {
+-        if (!outer) { fail(@c, "nested local declarations are not yet supported"); return false; }
+-        i32 type = parse_type(@c);
+-        i32 name = identifier(@c);
+-        // Initializers cannot refer to a local before its declaration.
+-        Expr initial;
+-        if (take(@c, "=")) {
+-            initial = read_value(@c, parse_expression(@c, 1));
+-            if (initial.type != type) { fail(@c, "initializer type mismatch"); return false; }
+-        } else {
+-            initial = expression(type, emit(@c, Op::zero, type, -1, -1, -1, -1), false);
+-        }
+-        expect(@c, ";");
+-        i32 local = add_local(@c, name, type, false);
+-        i32 address = emit(@c, Op::local_address, type, local, -1, -1, -1);
+-        emit(@c, Op::store, 0, address, initial.value, -1, -1);
+-        return false;
+-    }
+-    Expr left = parse_expression(@c, 1);
+-    expect(@c, "=");
+-    if (!left.address) { fail(@c, "assignment requires a mutable local or member"); return false; }
+-    Expr right = read_value(@c, parse_expression(@c, 1));
+-    if (left.type != right.type) { fail(@c, "assignment type mismatch"); return false; }
+-    expect(@c, ";");
+-    emit(@c, Op::store, 0, left.value, right.value, -1, -1);
+-    return false;
+-}
+-
+-fn has_position(Compiler& c, i32 type) -> bool {
+-    if (type < 0 || c.ir.types[type].kind != 7) { return false; }
+-    IrType t = c.ir.types[type];
+-    for (i32 i = 0; i < t.field_count; ++i) {
+-        if (c.ir.fields[t.first_field + i].position != 0) { return true; }
+-    }
+-    return false;
+-}
+-fn function_declaration(mut Compiler& c, i32 stage) {
+-    if (c.ir.function_count >= 128) { fail(@c, "function limit exceeded"); return; }
+-    i32 name = identifier(@c);
+-    i32 id = c.ir.function_count;
+-    ++c.ir.function_count;
+-    c.current_function = id;
+-    c.ir.functions[id].name = name;
+-    c.ir.functions[id].stage = stage;
+-    c.ir.functions[id].first_local = c.ir.local_count;
+-    c.ir.functions[id].first_instruction = c.ir.instruction_count;
+-    expect(@c, "(");
+-    if (!take(@c, ")")) {
+-        while (!c.source.failed) {
+-            i32 type = parse_type(@c);
+-            i32 param = identifier(@c);
+-            add_local(@c, param, type, true);
+-            ++c.ir.functions[id].parameter_count;
+-            if (take(@c, ")")) { break; }
+-            expect(@c, ",");
+-        }
+-    }
+-    i32 result = 0;
+-    if (take(@c, "->")) { result = parse_type(@c); }
+-    c.ir.functions[id].result = result;
+-    if (c.source.failed) { return; }
+-    IrFunction f = c.ir.functions[id];
+-    for (i32 i = 0; i < id; ++i) {
+-        IrFunction other = c.ir.functions[i];
+-        if (stage != 0 && other.stage == stage) { fail(@c, "duplicate shader stage"); return; }
+-        if (stage != other.stage || !same_token(c.source, name, other.name)
+-            || f.parameter_count != other.parameter_count) { continue; }
+-        bool match = true;
+-        for (i32 j = 0; j < f.parameter_count; ++j) {
+-            if (c.ir.locals[f.first_local + j].type != c.ir.locals[other.first_local + j].type) { match = false; }
+-        }
+-        if (match) { fail(@c, "duplicate function signature"); return; }
+-    }
+-    if (stage != 0) {
+-        if (f.parameter_count != 1 || c.ir.types[c.ir.locals[f.first_local].type].kind != 7) {
+-            fail(@c, "stage requires one record parameter"); return;
+-        }
+-        i32 input_type = c.ir.locals[f.first_local].type;
+-        if (stage == 1 && (has_position(c, input_type) || !has_position(c, result))) {
+-            fail(@c, "vertex input must be ordinary and vertex result must derive from Position"); return;
+-        }
+-        if (stage == 2 && (c.ir.types[result].kind != 5 || c.ir.types[result].width != 4
+-            || c.ir.types[result].element != 4)) {
+-            fail(@c, "fragment result must be vec4"); return;
+-        }
+-    }
+-    bool terminated = block(@c, true);
+-    if (c.source.failed) { return; }
+-    if (!terminated) {
+-        if (result != 0) { fail(@c, "not all paths return a value"); return; }
+-        emit(@c, Op::ret, 0, -1, -1, -1, -1);
+-    }
+-    take(@c, ";");
+-    c.ir.functions[id].local_count = c.ir.local_count - f.first_local;
+-    c.ir.functions[id].instruction_count = c.ir.instruction_count - f.first_instruction;
+-    c.current_function = -1;
+-}
+-
+-fn allocate_interface(mut Compiler& c, i32 function, i32 direction, i32 type) {
+-    IrType t = c.ir.types[type];
+-    i32 count = 1;
+-    if (t.kind == 7) { count = t.field_count; }
+-    i32 location = 0;
+-    for (i32 i = 0; i < count; ++i) {
+-        if (c.ir.interface_count >= 1024) { fail(@c, "interface limit exceeded"); return; }
+-        i32 member = -1;
+-        i32 member_type = type;
+-        i32 assigned = location;
+-        i32 span = 1;
+-        if (t.kind == 7) {
+-            member = t.first_field + i;
+-            member_type = c.ir.fields[member].type;
+-            if (c.ir.fields[member].position != 0) { assigned = -1; span = 0; }
+-        }
+-        if (assigned >= 0 && c.ir.types[member_type].kind == 6) {
+-            span = c.ir.types[member_type].width;
+-        }
+-        i32 id = c.ir.interface_count;
+-        ++c.ir.interface_count;
+-        c.ir.interfaces[id].function = function;
+-        c.ir.interfaces[id].direction = direction;
+-        c.ir.interfaces[id].member = member;
+-        c.ir.interfaces[id].type = member_type;
+-        c.ir.interfaces[id].location = assigned;
+-        c.ir.interfaces[id].span = span;
+-        location += span;
+-    }
+-}
+-fn link_stages(mut Compiler& c) {
+-    i32 vertex = -1;
+-    i32 fragment = -1;
+-    for (i32 i = 0; i < c.ir.function_count; ++i) {
+-        if (c.ir.functions[i].stage == 1) { vertex = i; }
+-        if (c.ir.functions[i].stage == 2) { fragment = i; }
+-    }
+-    if (vertex >= 0 && fragment >= 0) {
+-        i32 output = c.ir.functions[vertex].result;
+-        i32 input = c.ir.locals[c.ir.functions[fragment].first_local].type;
+-        if (output != input) { fail(@c, "vertex result and fragment input types must match"); return; }
+-    }
+-    for (i32 i = 0; i < c.ir.function_count && !c.source.failed; ++i) {
+-        IrFunction f = c.ir.functions[i];
+-        if (f.stage != 0) {
+-            i32 input = c.ir.locals[f.first_local].type;
+-            allocate_interface(@c, i, 0, input);
+-            allocate_interface(@c, i, 1, f.result);
+-        }
+-    }
+-}
+-
+-export fn compile(mut Compiler& c) -> bool {
+-    initialize(@c);
+-    while (!c.source.failed && c.source.tokens[c.source.cursor].kind != 0) {
+-        i32 first = parse_attributes(@c);
+-        i32 end = c.ir.attribute_count;
+-        if (c.source.failed) { break; }
+-        if (take(@c, "fn")) {
+-            i32 owner = c.ir.function_count;
+-            i32 stage = stage_for(@c, first, end);
+-            if (!c.source.failed) { function_declaration(@c, stage); }
+-            attach_attributes(@c, first, end, 3, owner);
+-        } else if (take(@c, "struct") || take(@c, "class")) {
+-            i32 owner = c.ir.type_count;
+-            // A base type must be a previously declared record, so parsing it
+-            // cannot introduce a new type before this record is registered.
+-            record_declaration(@c);
+-            attach_attributes(@c, first, end, 0, owner);
+-        } else if (take(@c, "uniform")) {
+-            i32 owner = c.ir.uniform_count;
+-            uniform_declaration(@c);
+-            attach_attributes(@c, first, end, 2, owner);
+-        } else { fail(@c, "unsupported top-level declaration"); }
+-    }
+-    if (!c.source.failed) { link_stages(@c); }
+-    return !c.source.failed;
+-}
+diff --git a/src/core/arena_allocator.cb b/src/core/arena_allocator.cb
+new file mode 100644
+index 0000000..38202b7
+--- /dev/null
++++ b/src/core/arena_allocator.cb
+@@ -0,0 +1,79 @@
++include <std>;
++include <clib>;
++
++import <std::memory>;
++import <std::vector>;
++import <std::error>;
++import <clib>;
++
++export fn allocate_storage(usize size, usize alignment) -> mut void* {
++    mut void* storage = nullptr;
++    std::malloc(size, alignment) ?? {
++        case mut void* value: {
++            storage = value;
++        }
++        case std::allocation_failure: {
++            clib::abort();
++        }
++    };
++    return storage;
++}
++
++// Typed arena: constructed objects have stable addresses until reset.
++export template<typename element_t>
++class arena_allocator {
++  public:
++    fn arena_allocator(mut this) {}
++    fn arena_allocator(mut this, arena_allocator& other) = delete;
++
++    fn ~arena_allocator(this) {
++        @this.reset();
++    }
++
++    fn append(mut this) -> mut element_t& {
++        usize offset = this.length % block_size;
++        if (offset == 0) {
++            mut element_t* block = (mut element_t*)allocate_storage(
++                block_size * #sizeof(element_t), #alignof(element_t));
++            @this.blocks.push_back(block) ?? {
++                case void: {}
++                default: {
++                    std::free(block);
++                    clib::abort();
++                }
++            };
++        }
++        mut element_t* block = this.blocks.data()[this.length / block_size];
++        mut element_t& value = new element_t() @ (block + offset);
++        ++this.length;
++        return value;
++    }
++
++    fn operator[](auto this, usize index) -> auto(this) element_t& {
++        if (index >= this.length) {
++            clib::abort();
++        }
++        return this.blocks.data()[index / block_size][index % block_size];
++    }
++
++    fn size(this) -> usize {
++        return this.length;
++    }
++
++    fn reset(mut this) {
++        while (this.length != 0) {
++            --this.length;
++            mut element_t* block = this.blocks.data()[this.length / block_size];
++            discard $block[this.length % block_size];
++        }
++        for (usize index = 0; index < this.blocks.size(); ++index) {
++            std::free(this.blocks.data()[index]);
++        }
++        @this.blocks.clear();
++    }
++
++  private:
++    shared const usize block_size = 256;
++    std::vector<mut element_t*> blocks;
++    usize length;
++}
+diff --git a/src/core/diagnostic.cb b/src/core/diagnostic.cb
+new file mode 100644
+index 0000000..882bc61
+--- /dev/null
++++ b/src/core/diagnostic.cb
+@@ -0,0 +1,52 @@
++include "typed_pool.cb";
++include "source_span.cb";
++include <clib>;
++include <std>;
++
++import "source_span.cb";
++import "typed_pool.cb";
++import <clib>;
++import <std::string_view>;
++
++export class diagnostic {
++    source_span span;
++    char* message;
++}
++
++export class diagnostic_queue {
++  public:
++    fn error(mut this, source_span span, char* message) {
++        i32 index = @this.entries.append();
++        this.entries[index].span = span;
++        this.entries[index].message = message;
++    }
++
++    fn failed(this) -> bool {
++        return this.entries.size() != 0;
++    }
++
++    typed_pool<diagnostic> entries;
++}
++
++fn print_number(usize value) {
++    if (value >= 10) {
++        print_number(value / 10);
++    }
++    clib::putchar(48 + (i32)(value % 10));
++}
++
++export fn print_diagnostics(diagnostic_queue& diagnostics, char* path) {
++    for (i32 index = 0; index < diagnostics.entries.size(); ++index) {
++        diagnostic& entry = diagnostics.entries[index];
++        std::string_view filename(path);
++        for (usize offset = 0; offset < filename.size(); ++offset) {
++            clib::putchar((i32)(u08)filename.data()[offset]);
++        }
++        clib::putchar(58);
++        print_number(entry.span.line);
++        clib::putchar(58);
++        print_number(entry.span.column);
++        clib::putchar(32);
++        clib::puts(entry.message);
++    }
++}
+diff --git a/src/core/file.cb b/src/core/file.cb
+new file mode 100644
+index 0000000..023235f
+--- /dev/null
++++ b/src/core/file.cb
+@@ -0,0 +1,5 @@
++export extern "C" fn ferror(void* stream) -> i32;
++
++export fn artifact_error(void* stream) -> i32 {
++    return ferror(stream);
++}
+diff --git a/src/core/identifier_table.cb b/src/core/identifier_table.cb
+new file mode 100644
+index 0000000..33bc8b6
+--- /dev/null
++++ b/src/core/identifier_table.cb
+@@ -0,0 +1,46 @@
++include "typed_pool.cb";
++include "trie.cb";
++include <std>;
++include <clib>;
++
++import "trie.cb";
++import "typed_pool.cb";
++import <std::string>;
++import <std::string_view>;
++import <std::error>;
++import <clib>;
++
++export class identifier_table {
++  public:
++    fn identifier_table(mut this) {
++        @this.strings.append();
++    }
++
++    fn intern(mut this, std::string_view spelling) -> i32 {
++        trie_match<i32> existing = this.symbols.lookup(spelling);
++        if (existing.matched) {
++            return existing.value;
++        }
++        i32 id = @this.strings.append();
++        mut std::string& owned = this.strings[id];
++        @owned.assign(spelling.data(), spelling.size()) ?? {
++            case void: {}
++            default: {
++                clib::abort();
++            }
++        };
++        @this.symbols.insert(spelling, id);
++        return id;
++    }
++
++    fn find(this, i32 id) -> std::string_view {
++        if (id <= 0 || id >= this.strings.size()) {
++            return std::string_view();
++        }
++        return std::string_view(this.strings[id]);
++    }
++
++  private:
++    typed_pool<std::string> strings;
++    trie<i32> symbols;
++}
+diff --git a/src/core/source_span.cb b/src/core/source_span.cb
+new file mode 100644
+index 0000000..dfcbe6d
+--- /dev/null
++++ b/src/core/source_span.cb
+@@ -0,0 +1,6 @@
++export class source_span {
++    usize offset;
++    usize length;
++    usize line;
++    usize column;
++}
+diff --git a/src/core/symbol_map.cb b/src/core/symbol_map.cb
+new file mode 100644
+index 0000000..f637959
+--- /dev/null
++++ b/src/core/symbol_map.cb
+@@ -0,0 +1,32 @@
++include "typed_pool.cb";
++
++import "typed_pool.cb";
++
++template<typename value_t>
++class symbol_entry {
++    bool present;
++    value_t value;
++}
++
++export template<typename value_t>
++class symbol_map {
++  public:
++    fn contains(this, i32 symbol) -> bool {
++        return symbol > 0 && symbol < this.entries.size() && this.entries[symbol].present;
++    }
++
++    fn operator[](this, i32 symbol) -> value_t {
++        return this.entries[symbol].value;
++    }
++
++    fn insert(mut this, i32 symbol, value_t value) {
++        while (this.entries.size() <= symbol) {
++            @this.entries.append();
++        }
++        this.entries[symbol].present = true;
++        this.entries[symbol].value = value;
++    }
++
++  private:
++    typed_pool<symbol_entry<value_t>> entries;
++}
+diff --git a/src/core/trie.cb b/src/core/trie.cb
+new file mode 100644
+index 0000000..7248a0f
+--- /dev/null
++++ b/src/core/trie.cb
+@@ -0,0 +1,92 @@
++include "typed_pool.cb";
++include <std>;
++
++import "typed_pool.cb";
++import <std::string_view>;
++
++template<typename value_t>
++class trie_node {
++    i32 first_edge;
++    value_t value;
++    bool terminal;
++}
++
++class trie_edge {
++    u08 character;
++    i32 target;
++    i32 next;
++}
++
++export template<typename value_t>
++class trie_match {
++    usize length;
++    value_t value;
++    bool matched;
++}
++
++// Sparse edge representation, as in the bootstrap compiler's Trie.
++export template<typename value_t>
++class trie {
++  public:
++    fn trie(mut this) {
++        @this.nodes.append();
++        @this.edges.append();
++    }
++
++    fn insert(mut this, std::string_view key, value_t value) {
++        i32 node = 0;
++        for (usize index = 0; index < key.size(); ++index) {
++            u08 character = (u08)key.data()[index];
++            i32 child = this.find_child(node, character);
++            if (child == 0) {
++                child = @this.nodes.append();
++                i32 edge = @this.edges.append();
++                this.edges[edge].character = character;
++                this.edges[edge].target = child;
++                this.edges[edge].next = this.nodes[node].first_edge;
++                this.nodes[node].first_edge = edge;
++            }
++            node = child;
++        }
++        this.nodes[node].terminal = true;
++        this.nodes[node].value = value;
++    }
++
++    fn lookup_longest(this, std::string_view input) -> trie_match<value_t> {
++        trie_match<value_t> best;
++        i32 node = 0;
++        for (usize index = 0; index < input.size(); ++index) {
++            node = this.find_child(node, (u08)input.data()[index]);
++            if (node == 0) {
++                break;
++            }
++            if (this.nodes[node].terminal) {
++                best.matched = true;
++                best.length = index + 1;
++                best.value = this.nodes[node].value;
++            }
++        }
++        return best;
++    }
++
++    fn lookup(this, std::string_view input) -> trie_match<value_t> {
++        trie_match<value_t> result = this.lookup_longest(input);
++        result.matched = result.matched && result.length == input.size();
++        return result;
++    }
++
++  private:
++    fn find_child(this, i32 node, u08 character) -> i32 {
++        i32 edge = this.nodes[node].first_edge;
++        while (edge != 0) {
++            if (this.edges[edge].character == character) {
++                return this.edges[edge].target;
++            }
++            edge = this.edges[edge].next;
++        }
++        return 0;
++    }
++
++    typed_pool<trie_node<value_t>> nodes;
++    typed_pool<trie_edge> edges;
++}
+diff --git a/src/core/typed_pool.cb b/src/core/typed_pool.cb
+new file mode 100644
+index 0000000..72e5ff9
+--- /dev/null
++++ b/src/core/typed_pool.cb
+@@ -0,0 +1,34 @@
++include "arena_allocator.cb";
++include <clib>;
++
++import "arena_allocator.cb";
++import <clib>;
++
++// The serialized IR uses signed 32-bit IDs. Growth is bounded by the ID
++// representation, not a preallocated capacity.
++export template<typename element_t>
++class typed_pool {
++  public:
++    fn append(mut this) -> discard i32 {
++        if (this.storage.size() >= (usize)i32::max) {
++            clib::abort();
++        }
++        i32 index = (i32)this.storage.size();
++        discard @this.storage.append();
++        return index;
++    }
++
++    fn operator[](auto this, i32 index) -> auto(this) element_t& {
++        if (index < 0) {
++            clib::abort();
++        }
++        return this.storage[(usize)index];
++    }
++
++    fn size(this) -> i32 {
++        return (i32)this.storage.size();
++    }
++
++  private:
++    arena_allocator<element_t> storage;
++}
+diff --git a/src/driver/command_line.cb b/src/driver/command_line.cb
+new file mode 100644
+index 0000000..3d448a5
+--- /dev/null
++++ b/src/driver/command_line.cb
+@@ -0,0 +1,87 @@
++include <std>;
++include <clib>;
++
++import <std::string_view>;
++import <clib>;
++
++export enum class command_line_status : u08 {
++    valid,
++    help,
++    invalid
++}
++
++export class command_line {
++    char* input;
++    char* output;
++    char* error;
++    command_line_status status;
++}
++
++export fn parse_command_line(i32 argc, char** argv) -> command_line {
++    command_line result;
++    std::string_view short_output("-o");
++    std::string_view long_output("--output");
++    std::string_view short_help("-h");
++    std::string_view long_help("--help");
++    std::string_view end_options("--");
++    std::string_view option_prefix("-");
++    bool options = true;
++
++    for (i32 index = 1; index < argc; ++index) {
++        std::string_view argument(argv[index]);
++        if (options && argument.equals(end_options)) {
++            options = false;
++            continue;
++        }
++        if (options && (argument.equals(short_help) || argument.equals(long_help))) {
++            result.status = command_line_status::help;
++            return result;
++        }
++        if (options && (argument.equals(short_output) || argument.equals(long_output))) {
++            if (result.output != nullptr || index + 1 >= argc) {
++                result.status = command_line_status::invalid;
++                result.error = "missing or repeated output option";
++                return result;
++            }
++            std::string_view value(argv[index + 1]);
++            if (value.empty() || value.starts_with(option_prefix)) {
++                result.status = command_line_status::invalid;
++                result.error = "expected output file after output option";
++                return result;
++            }
++            ++index;
++            result.output = argv[index];
++            continue;
++        }
++        if (options && argument.starts_with(option_prefix)) {
++            result.status = command_line_status::invalid;
++            result.error = "unknown option";
++            return result;
++        }
++        if (argument.empty() || result.input != nullptr) {
++            result.status = command_line_status::invalid;
++            result.error = "expected exactly one input file";
++            return result;
++        }
++        result.input = argv[index];
++    }
++
++    if (result.input == nullptr || result.output == nullptr) {
++        result.status = command_line_status::invalid;
++        result.error = "an input and output file are required";
++        return result;
++    }
++    std::string_view input(result.input);
++    std::string_view output(result.output);
++    if (input.equals(output)) {
++        result.status = command_line_status::invalid;
++        result.error = "input and output must be different files";
++    }
++    return result;
++}
++
++export fn print_usage() {
++    clib::puts("Usage: rtslc [options] input.rtsl");
++    clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
++    clib::puts("  -h, --help           Show this help.");
++}
+diff --git a/src/driver/compilation_session.cb b/src/driver/compilation_session.cb
+new file mode 100644
+index 0000000..a2ccfdc
+--- /dev/null
++++ b/src/driver/compilation_session.cb
+@@ -0,0 +1,66 @@
++include "../frontend/parser/parser.cb";
++include "../intermediate/context.cb";
++include "command_line.cb";
++include "../frontend/source.cb";
++include "../frontend/lexer/lexer.cb";
++include "../frontend/parser/declaration.cb";
++include "../intermediate/program.cb";
++include "../ir/verify.cb";
++include "../ir/write.cb";
++include "../core/diagnostic.cb";
++include <clib>;
++
++import "command_line.cb";
++import "../frontend/source.cb";
++import "../frontend/lexer/lexer.cb";
++import "../frontend/parser/parser.cb";
++import "../frontend/parser/declaration.cb";
++import "../intermediate/context.cb";
++import "../intermediate/program.cb";
++import "../ir/verify.cb";
++import "../ir/write.cb";
++import "../core/diagnostic.cb";
++import <clib>;
++
++export fn compile(command_line& options) -> i32 {
++    source_file source;
++    if (!read_source(@source, options.input)) {
++        clib::puts("cannot read input");
++        return 1;
++    }
++
++    diagnostic_queue lexical_diagnostics;
++    if (!lex(@source, @lexical_diagnostics)) {
++        print_diagnostics(lexical_diagnostics, options.input);
++        return 1;
++    }
++
++    parser syntax;
++    if (!parse(@syntax, @source)) {
++        print_diagnostics(syntax.diagnostics, options.input);
++        return 1;
++    }
++
++    lowering_context lowering(source, syntax.tree, syntax.natives);
++    if (!lower_program(@lowering, @source)) {
++        print_diagnostics(lowering.diagnostics, options.input);
++        return 1;
++    }
++    if (!verify_ir(lowering.ir)) {
++        clib::puts("internal error: invalid RTSL IR");
++        return 1;
++    }
++
++    mut void* output = clib::fopen(options.output, "wb");
++    if (output == nullptr) {
++        clib::puts("cannot open output");
++        return 1;
++    }
++    bool written = write_ir(source, lowering.ir, output);
++    i32 closed = clib::fclose(output);
++    if (!written || closed != 0) {
++        clib::puts("cannot write output");
++        return 1;
++    }
++    return 0;
++}
+diff --git a/src/frontend/ast/native_types.cb b/src/frontend/ast/native_types.cb
+new file mode 100644
+index 0000000..67290e2
+--- /dev/null
++++ b/src/frontend/ast/native_types.cb
+@@ -0,0 +1,53 @@
++include "../../core/symbol_map.cb";
++include "../source.cb";
++include <std>;
++
++import "../../core/symbol_map.cb";
++import "../source.cb";
++import <std::string_view>;
++
++export enum class native_type_kind : u08 {
++    none,
++    vector,
++    fixed_vector,
++    matrix4
++}
++
++export class native_types {
++    symbol_map<native_type_kind> names;
++    symbol_map<i32> widths;
++
++    fn register(mut this, mut source_file& source) {
++        @this.add(@source, "vec", native_type_kind::vector);
++        @this.add_vector(@source, "vec2", 2);
++        @this.add_vector(@source, "vec3", 3);
++        @this.add_vector(@source, "vec4", 4);
++        @this.add(@source, "mat4", native_type_kind::matrix4);
++    }
++
++    fn lookup(this, i32 symbol) -> native_type_kind {
++        if (!this.names.contains(symbol)) {
++            return native_type_kind::none;
++        }
++        return this.names[symbol];
++    }
++
++    fn width(this, i32 symbol) -> i32 {
++        if (this.widths.contains(symbol)) {
++            return this.widths[symbol];
++        }
++        return 0;
++    }
++
++  private:
++    fn add_vector(mut this, mut source_file& source, char* name, i32 width) {
++        i32 symbol = @source.identifiers.intern(std::string_view(name));
++        @this.names.insert(symbol, native_type_kind::fixed_vector);
++        @this.widths.insert(symbol, width);
++    }
++
++    fn add(mut this, mut source_file& source, char* name, native_type_kind kind) {
++        i32 symbol = @source.identifiers.intern(std::string_view(name));
++        @this.names.insert(symbol, kind);
++    }
++}
+diff --git a/src/frontend/ast/syntax.cb b/src/frontend/ast/syntax.cb
+new file mode 100644
+index 0000000..0f97d55
+--- /dev/null
++++ b/src/frontend/ast/syntax.cb
+@@ -0,0 +1,72 @@
++include "../../core/typed_pool.cb";
++include "../token.cb";
++
++import "../../core/typed_pool.cb";
++import "../token.cb";
++
++export enum class syntax_kind : u08 {
++    invalid,
++    translation_unit,
++    record,
++    uniform,
++    function,
++    field,
++    parameter,
++    type_name,
++    attribute,
++    block,
++    variable,
++    assignment,
++    return_statement,
++    conditional,
++    while_statement,
++    literal,
++    reference,
++    call,
++    member,
++    prefix,
++    binary
++}
++
++// IDs are stable arena indices. Lists use the next link; node zero is absent.
++// first/second/third hold children specific to the syntax kind. A declaration's
++// attributes and type have separate links to avoid mixing unrelated lists.
++export class syntax_node {
++    syntax_kind kind;
++    i32 token_index;
++    i32 name;
++    i32 first;
++    i32 second;
++    i32 third;
++    i32 next;
++    i32 attributes;
++    i32 type;
++    i32 value_first;
++    i32 value_count;
++    token_kind operation;
++}
++
++export class syntax_tree {
++    typed_pool<syntax_node> nodes;
++    i32 root;
++
++    fn syntax_tree(mut this) {
++        @this.nodes.append();
++    }
++
++    fn add(mut this, syntax_kind kind, i32 token_index) -> i32 {
++        i32 index = @this.nodes.append();
++        this.nodes[index].kind = kind;
++        this.nodes[index].token_index = token_index;
++        return index;
++    }
++
++    fn append(mut this, mut i32& first, mut i32& last, i32 node) {
++        if (first == 0) {
++            first = node;
++        } else {
++            this.nodes[last].next = node;
++        }
++        last = node;
++    }
++}
+diff --git a/src/frontend/lexer/lexer.cb b/src/frontend/lexer/lexer.cb
+new file mode 100644
+index 0000000..c71e5e7
+--- /dev/null
++++ b/src/frontend/lexer/lexer.cb
+@@ -0,0 +1,238 @@
++include "../../core/trie.cb";
++include "../../core/source_span.cb";
++include "../token.cb";
++include "tables.cb";
++include "../source.cb";
++include "../../core/diagnostic.cb";
++include <std>;
++
++import "tables.cb";
++import "../source.cb";
++import "../token.cb";
++import "../../core/diagnostic.cb";
++import "../../core/source_span.cb";
++import "../../core/trie.cb";
++import <std::string_view>;
++
++class lexer {
++    lexer_tables tables;
++    usize cursor;
++    usize line;
++    usize column;
++}
++
++fn peek(source_file& source, lexer& state, usize ahead) -> u08 {
++    if (ahead >= source.contents.size() - state.cursor) {
++        return 0;
++    }
++    return (u08)source.contents.data()[state.cursor + ahead];
++}
++
++fn advance(mut lexer& state, source_file& source) {
++    if (peek(source, state, 0) == 10) {
++        ++state.line;
++        state.column = 1;
++    } else {
++        ++state.column;
++    }
++    ++state.cursor;
++}
++
++fn is_at_end(source_file& source, lexer& state) -> bool {
++    return state.cursor >= source.contents.size();
++}
++
++fn is_digit(u08 character) -> bool {
++    return character >= 0x30 && character <= 0x39;
++}
++
++fn is_identifier_start(u08 character) -> bool {
++    return (character >= 0x41 && character <= 0x5a)
++        || (character >= 0x61 && character <= 0x7a)
++        || character == 0x5f;
++}
++
++fn is_identifier_continue(u08 character) -> bool {
++    return is_identifier_start(character) || is_digit(character);
++}
++
++fn current_span(lexer& state) -> source_span {
++    source_span span;
++    span.offset = state.cursor;
++    span.line = state.line;
++    span.column = state.column;
++    return span;
++}
++
++fn skip_trivia(mut lexer& state, source_file& source, mut diagnostic_queue& diagnostics) {
++    while (!is_at_end(source, state)) {
++        u08 character = peek(source, state, 0);
++        if (character == 32 || (character >= 9 && character <= 13)) {
++            advance(@state, source);
++            continue;
++        }
++        if (character != 47) {
++            return;
++        }
++        u08 next = peek(source, state, 1);
++        if (next == 47) {
++            while (!is_at_end(source, state) && peek(source, state, 0) != 10) {
++                advance(@state, source);
++            }
++            continue;
++        }
++        if (next != 42) {
++            return;
++        }
++        source_span start = current_span(state);
++        advance(@state, source);
++        advance(@state, source);
++        while (!is_at_end(source, state)) {
++            if (peek(source, state, 0) == 42 && peek(source, state, 1) == 47) {
++                break;
++            }
++            advance(@state, source);
++        }
++        if (is_at_end(source, state)) {
++            @diagnostics.error(start, "unterminated block comment");
++            return;
++        }
++        advance(@state, source);
++        advance(@state, source);
++    }
++}
++
++fn lex_identifier(mut lexer& state, mut source_file& source, source_span start) -> token {
++    advance(@state, source);
++    while (is_identifier_continue(peek(source, state, 0))) {
++        advance(@state, source);
++    }
++
++    token result;
++    result.span = start;
++    result.span.length = state.cursor - start.offset;
++    std::string_view spelling = source.view(result.span);
++    trie_match<token_kind> keyword = state.tables.keywords.lookup(spelling);
++    result.kind = token_kind::identifier;
++    if (keyword.matched) {
++        result.kind = keyword.value;
++    }
++    result.symbol = @source.identifiers.intern(spelling);
++    return result;
++}
++
++fn lex_number(mut lexer& state, source_file& source, source_span start,
++              mut diagnostic_queue& diagnostics) -> token {
++    token result;
++    result.kind = token_kind::integer;
++    result.span = start;
++    while (is_digit(peek(source, state, 0))) {
++        advance(@state, source);
++    }
++    if (peek(source, state, 0) == 46) {
++        result.kind = token_kind::floating;
++        advance(@state, source);
++        while (is_digit(peek(source, state, 0))) {
++            advance(@state, source);
++        }
++    }
++    u08 next = peek(source, state, 0);
++    if (next == 101 || next == 69) {
++        result.kind = token_kind::floating;
++        advance(@state, source);
++        next = peek(source, state, 0);
++        if (next == 43 || next == 45) {
++            advance(@state, source);
++        }
++        if (!is_digit(peek(source, state, 0))) {
++            @diagnostics.error(start, "expected exponent digits");
++        }
++        while (is_digit(peek(source, state, 0))) {
++            advance(@state, source);
++        }
++    }
++    if (is_identifier_start(peek(source, state, 0))) {
++        @diagnostics.error(start, "unsupported numeric literal");
++    }
++    result.span.length = state.cursor - start.offset;
++    return result;
++}
++
++fn lex_string(mut lexer& state, source_file& source, source_span start,
++              mut diagnostic_queue& diagnostics) -> token {
++    token result;
++    result.kind = token_kind::string_literal;
++    result.span = start;
++    advance(@state, source);
++    while (!is_at_end(source, state)) {
++        u08 character = peek(source, state, 0);
++        if (character == 34 || character == 10 || character == 13) {
++            break;
++        }
++        if (character == 92) {
++            advance(@state, source);
++            if (is_at_end(source, state)) {
++                break;
++            }
++        }
++        advance(@state, source);
++    }
++    if (peek(source, state, 0) != 34) {
++        @diagnostics.error(start, "unterminated string literal");
++    } else {
++        advance(@state, source);
++    }
++    result.span.length = state.cursor - start.offset;
++    return result;
++}
++
++fn lex_punctuator(mut lexer& state, source_file& source, source_span start,
++                  mut diagnostic_queue& diagnostics) -> token {
++    token result;
++    result.span = start;
++    std::string_view rest(source.contents.data() + state.cursor,
++                          source.contents.size() - state.cursor);
++    trie_match<token_kind> match = state.tables.punctuators.lookup_longest(rest);
++    if (!match.matched) {
++        result.kind = token_kind::illegal;
++        @diagnostics.error(start, "invalid source character");
++        advance(@state, source);
++    } else {
++        result.kind = match.value;
++        for (usize index = 0; index < match.length; ++index) {
++            advance(@state, source);
++        }
++    }
++    result.span.length = state.cursor - start.offset;
++    return result;
++}
++
++export fn lex(mut source_file& source, mut diagnostic_queue& diagnostics) -> bool {
++    lexer state;
++    state.line = 1;
++    state.column = 1;
++
++    while (!diagnostics.failed()) {
++        skip_trivia(@state, source, @diagnostics);
++        if (is_at_end(source, state) || diagnostics.failed()) {
++            break;
++        }
++        source_span start = current_span(state);
++        u08 character = peek(source, state, 0);
++        i32 index = @source.tokens.append();
++        if (is_identifier_start(character)) {
++            source.tokens[index] = lex_identifier(@state, @source, start);
++        } else if (is_digit(character)) {
++            source.tokens[index] = lex_number(@state, source, start, @diagnostics);
++        } else if (character == 34) {
++            source.tokens[index] = lex_string(@state, source, start, @diagnostics);
++        } else {
++            source.tokens[index] = lex_punctuator(@state, source, start, @diagnostics);
++        }
++    }
++
++    i32 end = @source.tokens.append();
++    source.tokens[end].kind = token_kind::end_of_file;
++    source.tokens[end].span = current_span(state);
++    return !diagnostics.failed();
++}
+diff --git a/src/frontend/lexer/tables.cb b/src/frontend/lexer/tables.cb
+new file mode 100644
+index 0000000..c36de23
+--- /dev/null
++++ b/src/frontend/lexer/tables.cb
+@@ -0,0 +1,118 @@
++include "../../core/trie.cb";
++include "../token.cb";
++include <std>;
++
++import "../../core/trie.cb";
++import "../token.cb";
++import <std::string_view>;
++
++export class lexer_tables {
++    trie<token_kind> keywords;
++    trie<token_kind> punctuators;
++
++    fn lexer_tables(mut this) {
++        @this.keywords.insert(std::string_view("class"), token_kind::kw_class);
++        @this.keywords.insert(std::string_view("struct"), token_kind::kw_struct);
++        @this.keywords.insert(std::string_view("fn"), token_kind::kw_fn);
++        @this.keywords.insert(std::string_view("uniform"), token_kind::kw_uniform);
++        @this.keywords.insert(std::string_view("return"), token_kind::kw_return);
++        @this.keywords.insert(std::string_view("if"), token_kind::kw_if);
++        @this.keywords.insert(std::string_view("else"), token_kind::kw_else);
++        @this.keywords.insert(std::string_view("while"), token_kind::kw_while);
++        @this.keywords.insert(std::string_view("true"), token_kind::kw_true);
++        @this.keywords.insert(std::string_view("false"), token_kind::kw_false);
++        @this.keywords.insert(std::string_view("void"), token_kind::kw_void);
++        @this.keywords.insert(std::string_view("bool"), token_kind::kw_bool);
++        @this.keywords.insert(std::string_view("i32"), token_kind::kw_i32);
++        @this.keywords.insert(std::string_view("u32"), token_kind::kw_u32);
++        @this.keywords.insert(std::string_view("f32"), token_kind::kw_f32);
++
++        @this.keywords.insert(std::string_view("abandon"), token_kind::kw_abandon);
++        @this.keywords.insert(std::string_view("abstract"), token_kind::kw_abstract);
++        @this.keywords.insert(std::string_view("auto"), token_kind::kw_auto);
++        @this.keywords.insert(std::string_view("break"), token_kind::kw_break);
++        @this.keywords.insert(std::string_view("case"), token_kind::kw_case);
++        @this.keywords.insert(std::string_view("char"), token_kind::kw_char);
++        @this.keywords.insert(std::string_view("concept"), token_kind::kw_concept);
++        @this.keywords.insert(std::string_view("const"), token_kind::kw_const);
++        @this.keywords.insert(std::string_view("continue"), token_kind::kw_continue);
++        @this.keywords.insert(std::string_view("dchar"), token_kind::kw_dchar);
++        @this.keywords.insert(std::string_view("default"), token_kind::kw_default);
++        @this.keywords.insert(std::string_view("delete"), token_kind::kw_delete);
++        @this.keywords.insert(std::string_view("discard"), token_kind::kw_discard);
++        @this.keywords.insert(std::string_view("do"), token_kind::kw_do);
++        @this.keywords.insert(std::string_view("dynamic"), token_kind::kw_dynamic);
++        @this.keywords.insert(std::string_view("enum"), token_kind::kw_enum);
++        @this.keywords.insert(std::string_view("export"), token_kind::kw_export);
++        @this.keywords.insert(std::string_view("extern"), token_kind::kw_extern);
++        @this.keywords.insert(std::string_view("f64"), token_kind::kw_f64);
++        @this.keywords.insert(std::string_view("fallthrough"), token_kind::kw_fallthrough);
++        @this.keywords.insert(std::string_view("final"), token_kind::kw_final);
++        @this.keywords.insert(std::string_view("for"), token_kind::kw_for);
++        @this.keywords.insert(std::string_view("i08"), token_kind::kw_i08);
++        @this.keywords.insert(std::string_view("i16"), token_kind::kw_i16);
++        @this.keywords.insert(std::string_view("i64"), token_kind::kw_i64);
++        @this.keywords.insert(std::string_view("i128"), token_kind::kw_i128);
++        @this.keywords.insert(std::string_view("implicit"), token_kind::kw_implicit);
++        @this.keywords.insert(std::string_view("import"), token_kind::kw_import);
++        @this.keywords.insert(std::string_view("include"), token_kind::kw_include);
++        @this.keywords.insert(std::string_view("meta"), token_kind::kw_meta);
++        @this.keywords.insert(std::string_view("module"), token_kind::kw_module);
++        @this.keywords.insert(std::string_view("mut"), token_kind::kw_mut);
++        @this.keywords.insert(std::string_view("namespace"), token_kind::kw_namespace);
++        @this.keywords.insert(std::string_view("new"), token_kind::kw_new);
++        @this.keywords.insert(std::string_view("operator"), token_kind::kw_operator);
++        @this.keywords.insert(std::string_view("override"), token_kind::kw_override);
++        @this.keywords.insert(std::string_view("private"), token_kind::kw_private);
++        @this.keywords.insert(std::string_view("protected"), token_kind::kw_protected);
++        @this.keywords.insert(std::string_view("ptrdiff"), token_kind::kw_ptrdiff);
++        @this.keywords.insert(std::string_view("public"), token_kind::kw_public);
++        @this.keywords.insert(std::string_view("raise"), token_kind::kw_raise);
++        @this.keywords.insert(std::string_view("requires"), token_kind::kw_requires);
++        @this.keywords.insert(std::string_view("shared"), token_kind::kw_shared);
++        @this.keywords.insert(std::string_view("switch"), token_kind::kw_switch);
++        @this.keywords.insert(std::string_view("template"), token_kind::kw_template);
++        @this.keywords.insert(std::string_view("this"), token_kind::kw_this);
++        @this.keywords.insert(std::string_view("thread_local"), token_kind::kw_thread_local);
++        @this.keywords.insert(std::string_view("typename"), token_kind::kw_typename);
++        @this.keywords.insert(std::string_view("u08"), token_kind::kw_u08);
++        @this.keywords.insert(std::string_view("u16"), token_kind::kw_u16);
++        @this.keywords.insert(std::string_view("u64"), token_kind::kw_u64);
++        @this.keywords.insert(std::string_view("u128"), token_kind::kw_u128);
++        @this.keywords.insert(std::string_view("union"), token_kind::kw_union);
++        @this.keywords.insert(std::string_view("using"), token_kind::kw_using);
++        @this.keywords.insert(std::string_view("usize"), token_kind::kw_usize);
++        @this.keywords.insert(std::string_view("var"), token_kind::kw_var);
++        @this.keywords.insert(std::string_view("virtual"), token_kind::kw_virtual);
++        @this.keywords.insert(std::string_view("wchar"), token_kind::kw_wchar);
++        @this.keywords.insert(std::string_view("yield"), token_kind::kw_yield);
++        @this.keywords.insert(std::string_view("emit"), token_kind::kw_emit);
++
++        @this.punctuators.insert(std::string_view("#"), token_kind::punc_hash);
++        @this.punctuators.insert(std::string_view("["), token_kind::punc_lbracket);
++        @this.punctuators.insert(std::string_view("]"), token_kind::punc_rbracket);
++        @this.punctuators.insert(std::string_view("{"), token_kind::punc_lbrace);
++        @this.punctuators.insert(std::string_view("}"), token_kind::punc_rbrace);
++        @this.punctuators.insert(std::string_view("("), token_kind::punc_lparen);
++        @this.punctuators.insert(std::string_view(")"), token_kind::punc_rparen);
++        @this.punctuators.insert(std::string_view(";"), token_kind::punc_semicolon);
++        @this.punctuators.insert(std::string_view(":"), token_kind::punc_colon);
++        @this.punctuators.insert(std::string_view(","), token_kind::punc_comma);
++        @this.punctuators.insert(std::string_view("."), token_kind::punc_dot);
++        @this.punctuators.insert(std::string_view("->"), token_kind::punc_arrow);
++        @this.punctuators.insert(std::string_view("="), token_kind::punc_equal);
++        @this.punctuators.insert(std::string_view("=="), token_kind::punc_equalequal);
++        @this.punctuators.insert(std::string_view("!="), token_kind::punc_exclamationequal);
++        @this.punctuators.insert(std::string_view("<"), token_kind::punc_lchevron);
++        @this.punctuators.insert(std::string_view(">"), token_kind::punc_rchevron);
++        @this.punctuators.insert(std::string_view("<="), token_kind::punc_lchevron_equal);
++        @this.punctuators.insert(std::string_view(">="), token_kind::punc_rchevron_equal);
++        @this.punctuators.insert(std::string_view("+"), token_kind::punc_plus);
++        @this.punctuators.insert(std::string_view("-"), token_kind::punc_minus);
++        @this.punctuators.insert(std::string_view("*"), token_kind::punc_star);
++        @this.punctuators.insert(std::string_view("/"), token_kind::punc_slash);
++        @this.punctuators.insert(std::string_view("!"), token_kind::punc_exclamation);
++        @this.punctuators.insert(std::string_view("&&"), token_kind::punc_ampersandampersand);
++        @this.punctuators.insert(std::string_view("||"), token_kind::punc_pipepipe);
++    }
++}
+diff --git a/src/frontend/parser/declaration.cb b/src/frontend/parser/declaration.cb
+new file mode 100644
+index 0000000..b525ef3
+--- /dev/null
++++ b/src/frontend/parser/declaration.cb
+@@ -0,0 +1,140 @@
++include "../ast/syntax.cb";
++include "../token.cb";
++include "../source.cb";
++include "parser.cb";
++include "type.cb";
++include "statement.cb";
++
++import "parser.cb";
++import "type.cb";
++import "statement.cb";
++import "../source.cb";
++import "../token.cb";
++import "../ast/syntax.cb";
++
++fn parse_attributes(mut parser& state, source_file& source) -> i32 {
++    i32 first = 0;
++    i32 last = 0;
++    while (take(@state, source, token_kind::punc_hash)) {
++        expect(@state, source, token_kind::punc_lbracket, "expected attribute bracket");
++        while (!state.diagnostics.failed()) {
++            i32 node = @state.tree.add(syntax_kind::attribute, state.cursor);
++            state.tree.nodes[node].name = name(@state, source);
++            if (take(@state, source, token_kind::punc_colon)) {
++                i32 start = state.cursor;
++                bool signed = take(@state, source, token_kind::punc_minus)
++                    || take(@state, source, token_kind::punc_plus);
++                token_kind kind = peek(state, source);
++                bool number = kind == token_kind::integer || kind == token_kind::floating;
++                if ((!number && kind != token_kind::identifier && kind != token_kind::string_literal
++                    && kind != token_kind::kw_true && kind != token_kind::kw_false)
++                    || (signed && !number)) {
++                    fail(@state, source, "unsupported attribute value");
++                    break;
++                }
++                ++state.cursor;
++                state.tree.nodes[node].value_first = start;
++                state.tree.nodes[node].value_count = state.cursor - start;
++            }
++            @state.tree.append(@first, @last, node);
++            if (take(@state, source, token_kind::punc_rbracket)) {
++                break;
++            }
++            expect(@state, source, token_kind::punc_comma, "expected attribute separator");
++        }
++    }
++    return first;
++}
++
++fn parse_record(mut parser& state, source_file& source, i32 start) -> i32 {
++    i32 node = @state.tree.add(syntax_kind::record, start);
++    state.tree.nodes[node].name = name(@state, source);
++    if (take(@state, source, token_kind::punc_colon)) {
++        state.tree.nodes[node].type = parse_type(@state, source);
++    }
++    expect(@state, source, token_kind::punc_lbrace, "expected record body");
++    i32 first = 0;
++    i32 last = 0;
++    while (!state.diagnostics.failed() && !take(@state, source, token_kind::punc_rbrace)) {
++        i32 attributes = parse_attributes(@state, source);
++        i32 field = @state.tree.add(syntax_kind::field, state.cursor);
++        state.tree.nodes[field].attributes = attributes;
++        state.tree.nodes[field].type = parse_type(@state, source);
++        state.tree.nodes[field].name = name(@state, source);
++        expect(@state, source, token_kind::punc_semicolon, "expected field semicolon");
++        @state.tree.append(@first, @last, field);
++    }
++    state.tree.nodes[node].first = first;
++    take(@state, source, token_kind::punc_semicolon);
++    return node;
++}
++
++fn parse_function(mut parser& state, source_file& source, i32 start) -> i32 {
++    i32 node = @state.tree.add(syntax_kind::function, start);
++    state.tree.nodes[node].name = name(@state, source);
++    expect(@state, source, token_kind::punc_lparen, "expected parameter list");
++    i32 first = 0;
++    i32 last = 0;
++    if (!take(@state, source, token_kind::punc_rparen)) {
++        while (!state.diagnostics.failed()) {
++            i32 parameter = @state.tree.add(syntax_kind::parameter, state.cursor);
++            state.tree.nodes[parameter].type = parse_type(@state, source);
++            state.tree.nodes[parameter].name = name(@state, source);
++            @state.tree.append(@first, @last, parameter);
++            if (take(@state, source, token_kind::punc_rparen)) {
++                break;
++            }
++            expect(@state, source, token_kind::punc_comma, "expected parameter separator");
++        }
++    }
++    state.tree.nodes[node].first = first;
++    if (take(@state, source, token_kind::punc_arrow)) {
++        state.tree.nodes[node].type = parse_type(@state, source);
++    }
++    state.tree.nodes[node].second = parse_block(@state, source);
++    take(@state, source, token_kind::punc_semicolon);
++    return node;
++}
++
++export fn parse(mut parser& state, mut source_file& source) -> bool {
++    @state.natives.register(@source);
++    state.tree.root = @state.tree.add(syntax_kind::translation_unit, 0);
++    i32 first = 0;
++    i32 last = 0;
++    while (!state.diagnostics.failed() && peek(state, source) != token_kind::end_of_file) {
++        i32 attributes = parse_attributes(@state, source);
++        i32 start = state.cursor;
++        i32 declaration = 0;
++        switch (peek(state, source)) {
++            case token_kind::kw_class:
++            case token_kind::kw_struct: {
++                ++state.cursor;
++                declaration = parse_record(@state, source, start);
++                break;
++            }
++            case token_kind::kw_fn: {
++                ++state.cursor;
++                declaration = parse_function(@state, source, start);
++                break;
++            }
++            case token_kind::kw_uniform: {
++                ++state.cursor;
++                declaration = @state.tree.add(syntax_kind::uniform, start);
++                state.tree.nodes[declaration].type = parse_type(@state, source);
++                state.tree.nodes[declaration].name = name(@state, source);
++                expect(@state, source, token_kind::punc_semicolon, "expected uniform semicolon");
++                break;
++            }
++            default: {
++                fail(@state, source, "unsupported declaration");
++                break;
++            }
++        }
++        if (!state.diagnostics.failed()) {
++            state.tree.nodes[declaration].attributes = attributes;
++            @state.tree.append(@first, @last, declaration);
++        }
++    }
++    state.tree.nodes[state.tree.root].first = first;
++    return !state.diagnostics.failed();
++}
+diff --git a/src/frontend/parser/expression.cb b/src/frontend/parser/expression.cb
+new file mode 100644
+index 0000000..2ac2bd7
+--- /dev/null
++++ b/src/frontend/parser/expression.cb
+@@ -0,0 +1,137 @@
++include "../ast/native_types.cb";
++include "../ast/syntax.cb";
++include "../token.cb";
++include "../source.cb";
++include "parser.cb";
++include "type.cb";
++
++import "parser.cb";
++import "type.cb";
++import "../source.cb";
++import "../token.cb";
++import "../ast/syntax.cb";
++import "../ast/native_types.cb";
++
++fn precedence(token_kind kind) -> i32 {
++    switch (kind) {
++        case token_kind::punc_equalequal:
++        case token_kind::punc_exclamationequal: return 1;
++        case token_kind::punc_lchevron:
++        case token_kind::punc_rchevron:
++        case token_kind::punc_lchevron_equal:
++        case token_kind::punc_rchevron_equal: return 2;
++        case token_kind::punc_plus:
++        case token_kind::punc_minus: return 3;
++        case token_kind::punc_star:
++        case token_kind::punc_slash: return 4;
++        default: return 0;
++    }
++}
++
++fn parse_call(mut parser& state, source_file& source, i32 callee, i32 type) -> i32 {
++    i32 node = @state.tree.add(syntax_kind::call, state.cursor);
++    state.tree.nodes[node].name = callee;
++    state.tree.nodes[node].type = type;
++    i32 first = 0;
++    i32 last = 0;
++    expect(@state, source, token_kind::punc_lparen, "expected opening parenthesis");
++    if (!take(@state, source, token_kind::punc_rparen)) {
++        while (!state.diagnostics.failed()) {
++            i32 argument = parse_expression(@state, source, 1);
++            @state.tree.append(@first, @last, argument);
++            if (take(@state, source, token_kind::punc_rparen)) {
++                break;
++            }
++            expect(@state, source, token_kind::punc_comma, "expected argument separator");
++        }
++    }
++    state.tree.nodes[node].first = first;
++    return node;
++}
++
++fn primary(mut parser& state, source_file& source) -> i32 {
++    if (state.diagnostics.failed()) {
++        return 0;
++    }
++    if (take(@state, source, token_kind::punc_lparen)) {
++        i32 node = parse_expression(@state, source, 1);
++        expect(@state, source, token_kind::punc_rparen, "expected closing parenthesis");
++        return node;
++    }
++    i32 start = state.cursor;
++    token current = source.tokens[start];
++    switch (current.kind) {
++        case token_kind::integer:
++        case token_kind::floating:
++        case token_kind::kw_true:
++        case token_kind::kw_false: {
++            ++state.cursor;
++            return @state.tree.add(syntax_kind::literal, start);
++        }
++        default: break;
++    }
++
++    native_type_kind native = state.natives.lookup(current.symbol);
++    if (native != native_type_kind::none || current.kind == token_kind::kw_bool
++        || current.kind == token_kind::kw_i32 || current.kind == token_kind::kw_u32
++        || current.kind == token_kind::kw_f32) {
++        i32 type = parse_type(@state, source);
++        return parse_call(@state, source, current.symbol, type);
++    }
++
++    i32 symbol = name(@state, source);
++    if (peek(state, source) == token_kind::punc_lparen) {
++        return parse_call(@state, source, symbol, 0);
++    }
++    i32 node = @state.tree.add(syntax_kind::reference, start);
++    state.tree.nodes[node].name = symbol;
++    return node;
++}
++
++fn postfix(mut parser& state, source_file& source) -> i32 {
++    i32 node = primary(@state, source);
++    while (take(@state, source, token_kind::punc_dot)) {
++        i32 member = @state.tree.add(syntax_kind::member, state.cursor);
++        state.tree.nodes[member].first = node;
++        state.tree.nodes[member].name = name(@state, source);
++        node = member;
++    }
++    return node;
++}
++
++fn prefix(mut parser& state, source_file& source) -> i32 {
++    token_kind operation = peek(state, source);
++    if (operation != token_kind::punc_minus && operation != token_kind::punc_exclamation) {
++        return postfix(@state, source);
++    }
++    i32 node = @state.tree.add(syntax_kind::prefix, state.cursor);
++    ++state.cursor;
++    if (enter(@state, source)) {
++        state.tree.nodes[node].first = prefix(@state, source);
++        --state.depth;
++    }
++    state.tree.nodes[node].operation = operation;
++    return node;
++}
++
++export fn parse_expression(mut parser& state, source_file& source, i32 minimum) -> i32 {
++    if (state.diagnostics.failed() || !enter(@state, source)) {
++        return 0;
++    }
++    i32 left = prefix(@state, source);
++    while (!state.diagnostics.failed()) {
++        token_kind operation = peek(state, source);
++        i32 rank = precedence(operation);
++        if (rank < minimum) {
++            break;
++        }
++        i32 node = @state.tree.add(syntax_kind::binary, state.cursor);
++        ++state.cursor;
++        state.tree.nodes[node].operation = operation;
++        state.tree.nodes[node].first = left;
++        state.tree.nodes[node].second = parse_expression(@state, source, rank + 1);
++        left = node;
++    }
++    --state.depth;
++    return left;
++}
+diff --git a/src/frontend/parser/parser.cb b/src/frontend/parser/parser.cb
+new file mode 100644
+index 0000000..2e20fee
+--- /dev/null
++++ b/src/frontend/parser/parser.cb
+@@ -0,0 +1,67 @@
++include "../token.cb";
++include "../source.cb";
++include "../ast/syntax.cb";
++include "../ast/native_types.cb";
++include "../../core/diagnostic.cb";
++
++import "../source.cb";
++import "../token.cb";
++import "../ast/syntax.cb";
++import "../ast/native_types.cb";
++import "../../core/diagnostic.cb";
++
++export class parser {
++    syntax_tree tree;
++    native_types natives;
++    diagnostic_queue diagnostics;
++    i32 cursor;
++    usize depth;
++}
++
++export fn peek(parser& state, source_file& source) -> token_kind {
++    return source.tokens[state.cursor].kind;
++}
++
++export fn ahead(parser& state, source_file& source, i32 distance) -> token_kind {
++    i32 index = state.cursor + distance;
++    if (index >= source.tokens.size()) {
++        return token_kind::end_of_file;
++    }
++    return source.tokens[index].kind;
++}
++
++export fn fail(mut parser& state, source_file& source, char* message) {
++    if (!state.diagnostics.failed()) {
++        @state.diagnostics.error(source.tokens[state.cursor].span, message);
++    }
++}
++
++export fn take(mut parser& state, source_file& source, token_kind kind) -> discard bool {
++    if (state.diagnostics.failed() || peek(state, source) != kind) {
++        return false;
++    }
++    ++state.cursor;
++    return true;
++}
++
++export fn expect(mut parser& state, source_file& source, token_kind kind, char* message) {
++    if (!take(@state, source, kind)) {
++        fail(@state, source, message);
++    }
++}
++
++export fn name(mut parser& state, source_file& source) -> i32 {
++    i32 index = state.cursor;
++    expect(@state, source, token_kind::identifier, "expected identifier");
++    return source.tokens[index].symbol;
++}
++
++export fn enter(mut parser& state, source_file& source) -> bool {
++    // Limit recursive syntax depth, not the size of the source or AST.
++    if (state.depth == 128) {
++        fail(@state, source, "syntax nesting limit exceeded");
++        return false;
++    }
++    ++state.depth;
++    return true;
++}
+diff --git a/src/frontend/parser/statement.cb b/src/frontend/parser/statement.cb
+new file mode 100644
+index 0000000..a0bbe3b
+--- /dev/null
++++ b/src/frontend/parser/statement.cb
+@@ -0,0 +1,78 @@
++include "../ast/syntax.cb";
++include "../token.cb";
++include "../source.cb";
++include "parser.cb";
++include "expression.cb";
++include "type.cb";
++
++import "parser.cb";
++import "expression.cb";
++import "type.cb";
++import "../source.cb";
++import "../token.cb";
++import "../ast/syntax.cb";
++
++export fn parse_block(mut parser& state, source_file& source) -> i32 {
++    if (!enter(@state, source)) {
++        return 0;
++    }
++    i32 node = @state.tree.add(syntax_kind::block, state.cursor);
++    expect(@state, source, token_kind::punc_lbrace, "expected block");
++    i32 first = 0;
++    i32 last = 0;
++    while (!state.diagnostics.failed() && !take(@state, source, token_kind::punc_rbrace)) {
++        i32 statement = parse_statement(@state, source);
++        @state.tree.append(@first, @last, statement);
++    }
++    state.tree.nodes[node].first = first;
++    --state.depth;
++    return node;
++}
++
++fn parse_statement(mut parser& state, source_file& source) -> i32 {
++    i32 start = state.cursor;
++    if (take(@state, source, token_kind::kw_return)) {
++        i32 node = @state.tree.add(syntax_kind::return_statement, start);
++        if (peek(state, source) != token_kind::punc_semicolon) {
++            state.tree.nodes[node].first = parse_expression(@state, source, 1);
++        }
++        expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
++        return node;
++    }
++
++    token_kind kind = peek(state, source);
++    if (kind == token_kind::kw_if || kind == token_kind::kw_while) {
++        ++state.cursor;
++        syntax_kind syntax = syntax_kind::conditional;
++        if (kind == token_kind::kw_while) {
++            syntax = syntax_kind::while_statement;
++        }
++        i32 node = @state.tree.add(syntax, start);
++        expect(@state, source, token_kind::punc_lparen, "expected condition");
++        state.tree.nodes[node].first = parse_expression(@state, source, 1);
++        expect(@state, source, token_kind::punc_rparen, "expected closing parenthesis");
++        state.tree.nodes[node].second = parse_block(@state, source);
++        if (kind == token_kind::kw_if && take(@state, source, token_kind::kw_else)) {
++            state.tree.nodes[node].third = parse_block(@state, source);
++        }
++        return node;
++    }
++
++    if (is_type_start(state, source)) {
++        i32 node = @state.tree.add(syntax_kind::variable, start);
++        state.tree.nodes[node].type = parse_type(@state, source);
++        state.tree.nodes[node].name = name(@state, source);
++        if (take(@state, source, token_kind::punc_equal)) {
++            state.tree.nodes[node].first = parse_expression(@state, source, 1);
++        }
++        expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
++        return node;
++    }
++
++    i32 node = @state.tree.add(syntax_kind::assignment, start);
++    state.tree.nodes[node].first = parse_expression(@state, source, 1);
++    expect(@state, source, token_kind::punc_equal, "expected assignment");
++    state.tree.nodes[node].second = parse_expression(@state, source, 1);
++    expect(@state, source, token_kind::punc_semicolon, "expected semicolon");
++    return node;
++}
+diff --git a/src/frontend/parser/type.cb b/src/frontend/parser/type.cb
+new file mode 100644
+index 0000000..b74e8d1
+--- /dev/null
++++ b/src/frontend/parser/type.cb
+@@ -0,0 +1,78 @@
++include "../ast/native_types.cb";
++include "../ast/syntax.cb";
++include "../token.cb";
++include "../source.cb";
++include "parser.cb";
++
++import "parser.cb";
++import "../source.cb";
++import "../token.cb";
++import "../ast/syntax.cb";
++import "../ast/native_types.cb";
++
++fn is_primitive(token_kind kind) -> bool {
++    switch (kind) {
++        case token_kind::kw_void:
++        case token_kind::kw_bool:
++        case token_kind::kw_i32:
++        case token_kind::kw_u32:
++        case token_kind::kw_f32: return true;
++        default: return false;
++    }
++}
++
++export fn is_type_start(parser& state, source_file& source) -> bool {
++    token current = source.tokens[state.cursor];
++    if (is_primitive(current.kind)) {
++        return true;
++    }
++    if (current.kind != token_kind::identifier) {
++        return false;
++    }
++    native_type_kind kind = state.natives.lookup(current.symbol);
++    return kind != native_type_kind::none || ahead(state, source, 1) == token_kind::identifier;
++}
++
++export fn parse_type(mut parser& state, source_file& source) -> i32 {
++    if (!enter(@state, source)) {
++        return 0;
++    }
++    i32 result = parse_type_atom(@state, source);
++    --state.depth;
++    return result;
++}
++
++fn parse_type_atom(mut parser& state, source_file& source) -> i32 {
++    i32 start = state.cursor;
++    token current = source.tokens[start];
++    if (!is_primitive(current.kind) && current.kind != token_kind::identifier) {
++        fail(@state, source, "expected type");
++        return 0;
++    }
++    ++state.cursor;
++    i32 node = @state.tree.add(syntax_kind::type_name, start);
++    state.tree.nodes[node].name = current.symbol;
++    native_type_kind kind = state.natives.lookup(current.symbol);
++    if (!take(@state, source, token_kind::punc_lchevron)) {
++        return node;
++    }
++
++    if (kind == native_type_kind::vector) {
++        i32 width = state.cursor;
++        expect(@state, source, token_kind::integer, "expected vector width");
++        if (!state.diagnostics.failed()) {
++            state.tree.nodes[node].value_first = width;
++            state.tree.nodes[node].value_count = 1;
++            if (take(@state, source, token_kind::punc_comma)) {
++                state.tree.nodes[node].second = parse_type(@state, source);
++            }
++        }
++    } else if (kind == native_type_kind::fixed_vector) {
++        state.tree.nodes[node].second = parse_type(@state, source);
++    } else {
++        fail(@state, source, "unsupported type arguments");
++    }
++
++    expect(@state, source, token_kind::punc_rchevron, "expected closing type argument bracket");
++    return node;
++}
+diff --git a/src/frontend/source.cb b/src/frontend/source.cb
+new file mode 100644
+index 0000000..71d8fc1
+--- /dev/null
++++ b/src/frontend/source.cb
+@@ -0,0 +1,56 @@
++include "../core/source_span.cb";
++include "../core/file.cb";
++include "../core/typed_pool.cb";
++include "../core/identifier_table.cb";
++include "../core/diagnostic.cb";
++include "token.cb";
++include <std>;
++include <clib>;
++
++import "../core/identifier_table.cb";
++import "../core/typed_pool.cb";
++import "../core/diagnostic.cb";
++import "../core/source_span.cb";
++import "token.cb";
++import <std::string>;
++import <std::string_view>;
++import <std::error>;
++import <clib>;
++import "../core/file.cb";
++
++extern "C" fn fgetc(mut void* stream) -> i32;
++
++export class source_file {
++    std::string contents;
++    identifier_table identifiers;
++    typed_pool<token> tokens;
++
++    fn view(this, source_span span) -> std::string_view {
++        return std::string_view(this.contents.data() + span.offset, span.length);
++    }
++
++    fn spelling(this, i32 index) -> std::string_view {
++        return this.view(this.tokens[index].span);
++    }
++}
++
++export fn read_source(mut source_file& source, char* path) -> bool {
++    mut void* stream = clib::fopen(path, "rb");
++    if (stream == nullptr) {
++        return false;
++    }
++    i32 character = fgetc(stream);
++    bool success = true;
++    while (character >= 0 && success) {
++        @source.contents.push_back((char)character) ?? {
++            case void: {}
++            default: {
++                success = false;
++            }
++        };
++        character = fgetc(stream);
++    }
++    success = success && ferror(stream) == 0;
++    clib::fclose(stream);
++    return success;
++}
+diff --git a/src/frontend/token.cb b/src/frontend/token.cb
+new file mode 100644
+index 0000000..54b9ab7
+--- /dev/null
++++ b/src/frontend/token.cb
+@@ -0,0 +1,119 @@
++include "../core/source_span.cb";
++
++import "../core/source_span.cb";
++
++export enum class token_kind : u16 {
++    end_of_file,
++    identifier,
++    integer,
++    floating,
++    string_literal,
++    kw_class,
++    kw_struct,
++    kw_fn,
++    kw_uniform,
++    kw_return,
++    kw_if,
++    kw_else,
++    kw_while,
++    kw_true,
++    kw_false,
++    kw_void,
++    kw_bool,
++    kw_i32,
++    kw_u32,
++    kw_f32,
++    kw_abandon,
++    kw_abstract,
++    kw_auto,
++    kw_break,
++    kw_case,
++    kw_char,
++    kw_concept,
++    kw_const,
++    kw_continue,
++    kw_dchar,
++    kw_default,
++    kw_delete,
++    kw_discard,
++    kw_do,
++    kw_dynamic,
++    kw_enum,
++    kw_export,
++    kw_extern,
++    kw_f64,
++    kw_fallthrough,
++    kw_final,
++    kw_for,
++    kw_i08,
++    kw_i16,
++    kw_i64,
++    kw_i128,
++    kw_implicit,
++    kw_import,
++    kw_include,
++    kw_meta,
++    kw_module,
++    kw_mut,
++    kw_namespace,
++    kw_new,
++    kw_operator,
++    kw_override,
++    kw_private,
++    kw_protected,
++    kw_ptrdiff,
++    kw_public,
++    kw_raise,
++    kw_requires,
++    kw_shared,
++    kw_switch,
++    kw_template,
++    kw_this,
++    kw_thread_local,
++    kw_typename,
++    kw_u08,
++    kw_u16,
++    kw_u64,
++    kw_u128,
++    kw_union,
++    kw_using,
++    kw_usize,
++    kw_var,
++    kw_virtual,
++    kw_wchar,
++    kw_yield,
++    kw_emit,
++    punc_hash,
++    punc_lbracket,
++    punc_rbracket,
++    punc_lbrace,
++    punc_rbrace,
++    punc_lparen,
++    punc_rparen,
++    punc_semicolon,
++    punc_colon,
++    punc_comma,
++    punc_dot,
++    punc_arrow,
++    punc_equal,
++    punc_equalequal,
++    punc_exclamationequal,
++    punc_lchevron,
++    punc_rchevron,
++    punc_lchevron_equal,
++    punc_rchevron_equal,
++    punc_plus,
++    punc_minus,
++    punc_star,
++    punc_slash,
++    punc_exclamation,
++    punc_ampersandampersand,
++    punc_pipepipe,
++    illegal
++}
++
++export class token {
++    token_kind kind;
++    source_span span;
++    i32 symbol;
++}
+diff --git a/src/intermediate/attribute.cb b/src/intermediate/attribute.cb
+new file mode 100644
+index 0000000..a3444ce
+--- /dev/null
++++ b/src/intermediate/attribute.cb
+@@ -0,0 +1,48 @@
++include "../ir/module.cb";
++include "../frontend/ast/syntax.cb";
++include "context.cb";
++
++import "context.cb";
++import "../frontend/ast/syntax.cb";
++import "../ir/module.cb";
++
++export fn attach_attributes(mut lowering_context& context, i32 first, attribute_owner kind, i32 owner) {
++    i32 node = first;
++    while (node != 0) {
++        syntax_node& syntax = context.syntax.nodes[node];
++        i32 index = @context.ir.attributes.append();
++        mut ir_attribute& attribute = context.ir.attributes[index];
++        attribute.owner_kind = kind;
++        attribute.owner = owner;
++        attribute.key = syntax.name;
++        attribute.value_first = syntax.value_first;
++        attribute.value_count = syntax.value_count;
++        node = syntax.next;
++    }
++}
++
++export fn stage_for(mut lowering_context& context, i32 first) -> shader_stage {
++    shader_stage result = shader_stage::helper;
++    i32 node = first;
++    while (node != 0) {
++        syntax_node& syntax = context.syntax.nodes[node];
++        if (syntax.name == context.symbols.stage) {
++            context.current_node = node;
++            if (result != shader_stage::helper || syntax.value_count != 1) {
++                diagnose(@context, "ambiguous or missing stage designation");
++                return shader_stage::helper;
++            }
++            i32 name = context.source.tokens[syntax.value_first].symbol;
++            if (name == context.symbols.vertex) {
++                result = shader_stage::vertex;
++            } else if (name == context.symbols.fragment) {
++                result = shader_stage::fragment;
++            } else {
++                diagnose(@context, "unsupported shader stage");
++                return shader_stage::helper;
++            }
++        }
++        node = syntax.next;
++    }
++    return result;
++}
+diff --git a/src/intermediate/context.cb b/src/intermediate/context.cb
+new file mode 100644
+index 0000000..22dc106
+--- /dev/null
++++ b/src/intermediate/context.cb
+@@ -0,0 +1,100 @@
++include "../frontend/token.cb";
++include "../frontend/ast/syntax.cb";
++include "../frontend/ast/native_types.cb";
++include "../frontend/source.cb";
++include "../core/symbol_map.cb";
++include "../core/diagnostic.cb";
++include "../ir/module.cb";
++
++import "../frontend/ast/syntax.cb";
++import "../frontend/ast/native_types.cb";
++import "../frontend/source.cb";
++import "../frontend/token.cb";
++import "../core/symbol_map.cb";
++import "../core/diagnostic.cb";
++import "../ir/module.cb";
++
++export class typed_value {
++    i32 type;
++    i32 value;
++    bool address;
++
++    fn typed_value(mut this) : this.type = -1, this.value = -1 {}
++
++    fn typed_value(mut this, i32 type, i32 value, bool address)
++        : this.type = type, this.value = value, this.address = address {}
++}
++
++export class primitive_ids {
++    i32 void_type;
++    i32 boolean;
++    i32 signed_integer;
++    i32 unsigned_integer;
++    i32 floating;
++}
++
++export class reserved_symbols {
++    i32 stage;
++    i32 vertex;
++    i32 fragment;
++    i32 position;
++    i32 position_type;
++    i32 dot;
++    i32 maximum;
++}
++
++export class lowering_context {
++    source_file& source;
++    syntax_tree& syntax;
++    native_types& natives;
++    ir_module ir;
++    diagnostic_queue diagnostics;
++
++    primitive_ids primitives;
++    reserved_symbols symbols;
++    symbol_map<i32> types;
++    symbol_map<i32> uniforms;
++    symbol_map<i32> functions;
++    symbol_map<i32> locals;
++    symbol_map<i32> vector_components;
++    i32 current_function;
++    i32 current_node;
++    usize expression_depth;
++    i32 vertex;
++    i32 fragment;
++
++    fn lowering_context(mut this, source_file& source, syntax_tree& syntax, native_types& natives)
++        : this.source = source, this.syntax = syntax, this.natives = natives,
++          this.current_function = -1, this.vertex = -1, this.fragment = -1 {}
++}
++
++export fn diagnose(mut lowering_context& context, char* message) {
++    if (!context.diagnostics.failed()) {
++        syntax_node& node = context.syntax.nodes[context.current_node];
++        @context.diagnostics.error(context.source.tokens[node.token_index].span, message);
++    }
++}
++
++export fn append_instruction(mut lowering_context& context, opcode operation,
++                             i32 type, i32 a, i32 b, i32 extra, i32 d) -> discard i32 {
++    if (context.diagnostics.failed()) {
++        return -1;
++    }
++    i32 id = @context.ir.instructions.append();
++    mut ir_instruction& instruction = context.ir.instructions[id];
++    instruction.operation = operation;
++    instruction.type = type;
++    instruction.a = a;
++    instruction.b = b;
++    instruction.c = extra;
++    instruction.d = d;
++    return id;
++}
++
++export fn load_value(mut lowering_context& context, typed_value value) -> typed_value {
++    if (value.address) {
++        value.value = append_instruction(@context, opcode::load, value.type, value.value, -1, -1, -1);
++        value.address = false;
++    }
++    return value;
++}
+diff --git a/src/intermediate/declaration.cb b/src/intermediate/declaration.cb
+new file mode 100644
+index 0000000..4476b68
+--- /dev/null
++++ b/src/intermediate/declaration.cb
+@@ -0,0 +1,88 @@
++include "../ir/module.cb";
++include "../frontend/ast/native_types.cb";
++include "../frontend/ast/syntax.cb";
++include "context.cb";
++include "type.cb";
++include "attribute.cb";
++include "statement.cb";
++
++import "context.cb";
++import "type.cb";
++import "attribute.cb";
++import "statement.cb";
++import "../frontend/ast/syntax.cb";
++import "../frontend/ast/native_types.cb";
++import "../ir/module.cb";
++
++fn append_field(mut lowering_context& context, i32 record, i32 name, i32 type, bool position) -> i32 {
++    ir_type& owner = context.ir.types[record];
++    for (i32 index = 0; index < owner.field_count; ++index) {
++        if (context.ir.fields[owner.first_field + index].name == name) {
++            diagnose(@context, "duplicate record member");
++            return -1;
++        }
++    }
++    i32 id = @context.ir.fields.append();
++    context.ir.fields[id].name = name;
++    context.ir.fields[id].type = type;
++    context.ir.fields[id].position = position;
++    ++context.ir.types[record].field_count;
++    return id;
++}
++
++export fn lower_record(mut lowering_context& context, i32 node) {
++    syntax_node& syntax = context.syntax.nodes[node];
++    if (context.types.contains(syntax.name) || context.natives.lookup(syntax.name) != native_type_kind::none) {
++        diagnose(@context, "duplicate type name");
++        return;
++    }
++    i32 base = -1;
++    if (syntax.type != 0) {
++        base = resolve_type(@context, syntax.type);
++        if (base < 0 || context.ir.types[base].kind != type_kind::record) {
++            diagnose(@context, "base must be a record");
++            return;
++        }
++    }
++    i32 record = add_type(@context, type_kind::record, -1, 0, syntax.name);
++    context.ir.types[record].base = base;
++    context.ir.types[record].first_field = context.ir.fields.size();
++    if (base >= 0) {
++        ir_type& parent = context.ir.types[base];
++        for (i32 index = 0; index < parent.field_count; ++index) {
++            ir_field& field = context.ir.fields[parent.first_field + index];
++            discard append_field(@context, record, field.name, field.type, field.position);
++        }
++    }
++
++    i32 member = syntax.first;
++    while (member != 0 && !context.diagnostics.failed()) {
++        syntax_node& field = context.syntax.nodes[member];
++        i32 type = resolve_type(@context, field.type);
++        if (type <= context.primitives.void_type || context.ir.types[type].kind == type_kind::record) {
++            diagnose(@context, "only scalar, vector and matrix record fields are supported");
++            return;
++        }
++        i32 id = append_field(@context, record, field.name, type, false);
++        if (id >= 0) {
++            attach_attributes(@context, field.attributes, attribute_owner::field, id);
++        }
++        member = field.next;
++    }
++    attach_attributes(@context, syntax.attributes, attribute_owner::type, record);
++}
++
++export fn lower_uniform(mut lowering_context& context, i32 node) {
++    syntax_node& syntax = context.syntax.nodes[node];
++    i32 type = resolve_type(@context, syntax.type);
++    if (type <= context.primitives.void_type || context.uniforms.contains(syntax.name)) {
++        diagnose(@context, "invalid or duplicate uniform");
++        return;
++    }
++    i32 index = @context.ir.uniforms.append();
++    context.ir.uniforms[index].name = syntax.name;
++    context.ir.uniforms[index].type = type;
++    context.ir.uniforms[index].binding = index;
++    @context.uniforms.insert(syntax.name, index);
++    attach_attributes(@context, syntax.attributes, attribute_owner::uniform, index);
++}
+diff --git a/src/intermediate/expression/binary.cb b/src/intermediate/expression/binary.cb
+new file mode 100644
+index 0000000..b603855
+--- /dev/null
++++ b/src/intermediate/expression/binary.cb
+@@ -0,0 +1,97 @@
++include "../../ir/module.cb";
++include "../../frontend/token.cb";
++include "../context.cb";
++include "../type.cb";
++
++import "../context.cb";
++import "../type.cb";
++import "../../frontend/token.cb";
++import "../../ir/module.cb";
++
++fn binary_opcode(token_kind kind) -> opcode {
++    switch (kind) {
++        case token_kind::punc_plus: return opcode::add;
++        case token_kind::punc_minus: return opcode::subtract;
++        case token_kind::punc_star: return opcode::multiply;
++        case token_kind::punc_slash: return opcode::divide;
++        case token_kind::punc_equalequal: return opcode::equal;
++        case token_kind::punc_exclamationequal: return opcode::not_equal;
++        case token_kind::punc_lchevron: return opcode::less;
++        case token_kind::punc_lchevron_equal: return opcode::less_equal;
++        case token_kind::punc_rchevron: return opcode::greater;
++        case token_kind::punc_rchevron_equal: return opcode::greater_equal;
++        default: return opcode::invalid;
++    }
++}
++
++fn is_comparison(opcode operation) -> bool {
++    switch (operation) {
++        case opcode::equal:
++        case opcode::not_equal:
++        case opcode::less:
++        case opcode::less_equal:
++        case opcode::greater:
++        case opcode::greater_equal: return true;
++        default: return false;
++    }
++}
++
++fn comparison_result(lowering_context& context, opcode operation, i32 left, i32 right) -> i32 {
++    if (left != right) {
++        return -1;
++    }
++    if (is_numeric_scalar(context, left)) {
++        return context.primitives.boolean;
++    }
++    if (left == context.primitives.boolean && (operation == opcode::equal || operation == opcode::not_equal)) {
++        return context.primitives.boolean;
++    }
++    return -1;
++}
++
++fn arithmetic_result(lowering_context& context, opcode operation, i32 left, i32 right) -> i32 {
++    if (left == right && is_numeric(context, left)) {
++        return left;
++    }
++    if (operation != opcode::multiply && operation != opcode::divide) {
++        return -1;
++    }
++
++    ir_type& lhs = context.ir.types[left];
++    ir_type& rhs = context.ir.types[right];
++    if (lhs.kind == type_kind::vector && lhs.element == right && is_numeric_scalar(context, right)) {
++        return left;
++    }
++    if (operation != opcode::multiply || rhs.kind != type_kind::vector) {
++        return -1;
++    }
++    if (is_numeric_scalar(context, left) && rhs.element == left) {
++        return right;
++    }
++    if (lhs.kind == type_kind::matrix && lhs.element == rhs.element && lhs.width == rhs.width
++        && lhs.element == context.primitives.floating) {
++        return right;
++    }
++    return -1;
++}
++
++export fn lower_binary(mut lowering_context& context, token_kind kind,
++                       typed_value left, typed_value right) -> typed_value {
++    if (context.diagnostics.failed() || left.type < 0 || right.type < 0) {
++        return typed_value();
++    }
++    opcode operation = binary_opcode(kind);
++    i32 result = -1;
++    if (is_comparison(operation)) {
++        result = comparison_result(context, operation, left.type, right.type);
++    } else {
++        result = arithmetic_result(context, operation, left.type, right.type);
++    }
++    if (result < 0) {
++        diagnose(@context, "unsupported binary operand types");
++        return typed_value();
++    }
++
++    i32 value = append_instruction(@context, operation, result, left.value, right.value, -1, -1);
++    return typed_value(result, value, false);
++}
+diff --git a/src/intermediate/expression/call.cb b/src/intermediate/expression/call.cb
+new file mode 100644
+index 0000000..13460b9
+--- /dev/null
++++ b/src/intermediate/expression/call.cb
+@@ -0,0 +1,147 @@
++include "../../ir/module.cb";
++include "../../frontend/ast/syntax.cb";
++include "../context.cb";
++include "../type.cb";
++include "expression.cb";
++include "../../core/typed_pool.cb";
++
++import "../context.cb";
++import "../type.cb";
++import "expression.cb";
++import "../../core/typed_pool.cb";
++import "../../frontend/ast/syntax.cb";
++import "../../ir/module.cb";
++
++fn argument_id(typed_pool<typed_value>& arguments, i32 index) -> i32 {
++    if (index >= arguments.size()) {
++        return -1;
++    }
++    return arguments[index].value;
++}
++
++fn construct(mut lowering_context& context, i32 type, typed_pool<typed_value>& arguments) -> typed_value {
++    i32 width = component_count(context, type);
++    if (width == 0) {
++        diagnose(@context, "only scalar and vector constructors are supported");
++        return typed_value();
++    }
++    i32 count = arguments.size();
++    i32 value = -1;
++    if (count == 0) {
++        value = append_instruction(@context, opcode::zero, type, -1, -1, -1, -1);
++        return typed_value(type, value, false);
++    }
++    if (width == 1) {
++        if (count != 1 || component_count(context, arguments[0].type) != 1) {
++            diagnose(@context, "invalid scalar conversion");
++            return typed_value();
++        }
++        value = append_instruction(@context, opcode::convert, type, arguments[0].value, -1, -1, -1);
++        return typed_value(type, value, false);
++    }
++
++    i32 total = 0;
++    i32 element = component_type(context, type);
++    for (i32 index = 0; index < count; ++index) {
++        if (component_type(context, arguments[index].type) != element) {
++            diagnose(@context, "vector constructor component type mismatch");
++            return typed_value();
++        }
++        total += component_count(context, arguments[index].type);
++    }
++    if (total != width && !(count == 1 && total == 1)) {
++        diagnose(@context, "wrong number of vector components");
++        return typed_value();
++    }
++    value = append_instruction(@context, opcode::construct, type,
++        argument_id(arguments, 0), argument_id(arguments, 1),
++        argument_id(arguments, 2), argument_id(arguments, 3));
++    return typed_value(type, value, false);
++}
++
++fn intrinsic(mut lowering_context& context, i32 name, typed_pool<typed_value>& arguments) -> typed_value {
++    if (arguments.size() != 2 || arguments[0].type != arguments[1].type) {
++        diagnose(@context, "intrinsic requires matching operand types");
++        return typed_value();
++    }
++    i32 type = arguments[0].type;
++    opcode operation = opcode::maximum;
++    i32 result = type;
++    if (name == context.symbols.dot) {
++        if (context.ir.types[type].kind != type_kind::vector
++            || component_type(context, type) != context.primitives.floating) {
++            diagnose(@context, "dot requires floating vectors");
++            return typed_value();
++        }
++        operation = opcode::dot;
++        result = context.primitives.floating;
++    } else if (!is_numeric(context, type)) {
++        diagnose(@context, "max requires numeric operands");
++        return typed_value();
++    }
++    i32 value = append_instruction(@context, operation, result,
++        argument_id(arguments, 0), argument_id(arguments, 1), -1, -1);
++    return typed_value(result, value, false);
++}
++
++fn resolve_overload(lowering_context& context, i32 name, typed_pool<typed_value>& arguments) -> i32 {
++    if (!context.functions.contains(name)) {
++        return -1;
++    }
++    i32 candidate = context.functions[name];
++    while (candidate >= 0) {
++        ir_function& function = context.ir.functions[candidate];
++        if (function.stage == shader_stage::helper && function.parameter_count == arguments.size()) {
++            bool match = true;
++            for (i32 index = 0; index < arguments.size(); ++index) {
++                if (context.ir.locals[function.first_local + index].type != arguments[index].type) {
++                    match = false;
++                    break;
++                }
++            }
++            if (match) {
++                return candidate;
++            }
++        }
++        candidate = function.previous_overload;
++    }
++    return -1;
++}
++
++export fn lower_call(mut lowering_context& context, i32 node) -> typed_value {
++    syntax_node& syntax = context.syntax.nodes[node];
++    typed_pool<typed_value> arguments;
++    i32 argument = syntax.first;
++    while (argument != 0 && !context.diagnostics.failed()) {
++        i32 index = @arguments.append();
++        arguments[index] = load_value(@context, lower_expression(@context, argument));
++        argument = context.syntax.nodes[argument].next;
++    }
++    if (context.diagnostics.failed()) {
++        return typed_value();
++    }
++    context.current_node = node;
++    if (syntax.type != 0) {
++        i32 type = resolve_type(@context, syntax.type);
++        if (type >= 0) {
++            return construct(@context, type, arguments);
++        }
++        return typed_value();
++    }
++    if (syntax.name == context.symbols.dot || syntax.name == context.symbols.maximum) {
++        return intrinsic(@context, syntax.name, arguments);
++    }
++    i32 candidate = resolve_overload(context, syntax.name, arguments);
++    if (candidate < 0) {
++        diagnose(@context, "unknown function or unsupported overload");
++        return typed_value();
++    }
++    ir_function& function = context.ir.functions[candidate];
++    if (arguments.size() > 3 || function.result == context.primitives.void_type) {
++        diagnose(@context, "the current IR call format supports three arguments and a non-void result");
++        return typed_value();
++    }
++    i32 value = append_instruction(@context, opcode::call, function.result, candidate,
++        argument_id(arguments, 0), argument_id(arguments, 1), argument_id(arguments, 2));
++    return typed_value(function.result, value, false);
++}
+diff --git a/src/intermediate/expression/expression.cb b/src/intermediate/expression/expression.cb
+new file mode 100644
+index 0000000..3b0c0c1
+--- /dev/null
++++ b/src/intermediate/expression/expression.cb
+@@ -0,0 +1,167 @@
++include "../../ir/module.cb";
++include "../../frontend/token.cb";
++include "../../frontend/ast/syntax.cb";
++include "../context.cb";
++include "../type.cb";
++include "binary.cb";
++include "call.cb";
++include <std>;
++
++import "../context.cb";
++import "../type.cb";
++import "binary.cb";
++import "call.cb";
++import "../../frontend/ast/syntax.cb";
++import "../../frontend/token.cb";
++import "../../ir/module.cb";
++import <std::string_view>;
++
++fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value {
++    token& literal = context.source.tokens[token_index];
++    i32 type = context.primitives.boolean;
++    switch (literal.kind) {
++        case token_kind::floating: {
++            type = context.primitives.floating;
++            break;
++        }
++        case token_kind::integer: {
++            type = context.primitives.signed_integer;
++            std::string_view spelling = context.source.spelling(token_index);
++            i32 magnitude = 0;
++            for (usize index = 0; index < spelling.size(); ++index) {
++                i32 digit = (i32)(u08)spelling.data()[index] - 48;
++                if (magnitude > (i32::max - digit) / 10) {
++                    diagnose(@context, "integer literal out of range");
++                    return typed_value();
++                }
++                magnitude = magnitude * 10 + digit;
++            }
++            break;
++        }
++        default: break;
++    }
++    i32 value = append_instruction(@context, opcode::literal, type, token_index, -1, -1, -1);
++    return typed_value(type, value, false);
++}
++
++fn lower_reference(mut lowering_context& context, i32 symbol) -> typed_value {
++    if (context.locals.contains(symbol)) {
++        i32 id = context.locals[symbol];
++        ir_function& function = context.ir.functions[context.current_function];
++        if (id >= function.first_local) {
++            i32 type = context.ir.locals[id].type;
++            i32 value = append_instruction(@context, opcode::local_address, type, id, -1, -1, -1);
++            return typed_value(type, value, true);
++        }
++    }
++    if (context.uniforms.contains(symbol)) {
++        i32 id = context.uniforms[symbol];
++        i32 type = context.ir.uniforms[id].type;
++        i32 value = append_instruction(@context, opcode::uniform_value, type, id, -1, -1, -1);
++        return typed_value(type, value, false);
++    }
++    diagnose(@context, "unknown value");
++    return typed_value();
++}
++
++fn vector_component(lowering_context& context, i32 symbol) -> i32 {
++    if (context.vector_components.contains(symbol)) {
++        return context.vector_components[symbol];
++    }
++    return -1;
++}
++
++fn lower_member(mut lowering_context& context, typed_value base, i32 name) -> typed_value {
++    if (context.diagnostics.failed() || base.type < 0) {
++        return typed_value();
++    }
++    ir_type& type = context.ir.types[base.type];
++    i32 index = -1;
++    i32 result = -1;
++    if (type.kind == type_kind::record) {
++        for (i32 member = 0; member < type.field_count; ++member) {
++            ir_field& field = context.ir.fields[type.first_field + member];
++            if (field.name == name) {
++                index = member;
++                result = field.type;
++                break;
++            }
++        }
++    } else if (type.kind == type_kind::vector) {
++        index = vector_component(context, name);
++        if (index >= type.width) {
++            index = -1;
++        }
++        result = type.element;
++    }
++    if (index < 0) {
++        diagnose(@context, "unknown member or unsupported swizzle");
++        return typed_value();
++    }
++    opcode operation = opcode::extract;
++    if (base.address) {
++        operation = opcode::member_address;
++    }
++    i32 value = append_instruction(@context, operation, result, base.value, index, -1, -1);
++    return typed_value(result, value, base.address);
++}
++
++fn lower_prefix(mut lowering_context& context, token_kind operation, typed_value operand) -> typed_value {
++    if (context.diagnostics.failed()) {
++        return typed_value();
++    }
++    if (operation == token_kind::punc_minus && is_numeric(context, operand.type)) {
++        i32 value = append_instruction(@context, opcode::negate, operand.type, operand.value, -1, -1, -1);
++        return typed_value(operand.type, value, false);
++    }
++    if (operation == token_kind::punc_exclamation && operand.type == context.primitives.boolean) {
++        i32 value = append_instruction(@context, opcode::logical_not, operand.type, operand.value, -1, -1, -1);
++        return typed_value(operand.type, value, false);
++    }
++    diagnose(@context, "invalid unary operand");
++    return typed_value();
++}
++
++export fn lower_expression(mut lowering_context& context, i32 node) -> typed_value {
++    if (context.diagnostics.failed() || node == 0) {
++        return typed_value();
++    }
++    context.current_node = node;
++    if (context.expression_depth >= 128) {
++        diagnose(@context, "expression nesting limit exceeded");
++        return typed_value();
++    }
++    ++context.expression_depth;
++    typed_value result = lower_expression_node(@context, node);
++    --context.expression_depth;
++    return result;
++}
++
++fn lower_expression_node(mut lowering_context& context, i32 node) -> typed_value {
++    syntax_node& syntax = context.syntax.nodes[node];
++    switch (syntax.kind) {
++        case syntax_kind::literal: return lower_literal(@context, syntax.token_index);
++        case syntax_kind::reference: return lower_reference(@context, syntax.name);
++        case syntax_kind::call: return lower_call(@context, node);
++        case syntax_kind::member: {
++            typed_value base = lower_expression(@context, syntax.first);
++            context.current_node = node;
++            return lower_member(@context, base, syntax.name);
++        }
++        case syntax_kind::prefix: {
++            typed_value operand = load_value(@context, lower_expression(@context, syntax.first));
++            context.current_node = node;
++            return lower_prefix(@context, syntax.operation, operand);
++        }
++        case syntax_kind::binary: {
++            typed_value left = load_value(@context, lower_expression(@context, syntax.first));
++            typed_value right = load_value(@context, lower_expression(@context, syntax.second));
++            context.current_node = node;
++            return lower_binary(@context, syntax.operation, left, right);
++        }
++        default: {
++            diagnose(@context, "invalid expression node");
++            return typed_value();
++        }
++    }
++}
+diff --git a/src/intermediate/function.cb b/src/intermediate/function.cb
+new file mode 100644
+index 0000000..b054113
+--- /dev/null
++++ b/src/intermediate/function.cb
+@@ -0,0 +1,141 @@
++include "../ir/module.cb";
++include "../frontend/ast/syntax.cb";
++include "context.cb";
++include "type.cb";
++include "attribute.cb";
++include "statement.cb";
++
++import "context.cb";
++import "type.cb";
++import "attribute.cb";
++import "statement.cb";
++import "../frontend/ast/syntax.cb";
++import "../ir/module.cb";
++
++fn has_position(lowering_context& context, i32 type) -> bool {
++    if (type < 0 || context.ir.types[type].kind != type_kind::record) {
++        return false;
++    }
++    ir_type& record = context.ir.types[type];
++    for (i32 index = 0; index < record.field_count; ++index) {
++        if (context.ir.fields[record.first_field + index].position) {
++            return true;
++        }
++    }
++    return false;
++}
++
++fn check_stage(mut lowering_context& context, i32 id) {
++    ir_function& function = context.ir.functions[id];
++    if (function.stage == shader_stage::helper) {
++        return;
++    }
++    if (function.parameter_count != 1) {
++        diagnose(@context, "shader stage requires one record parameter");
++        return;
++    }
++    i32 input = context.ir.locals[function.first_local].type;
++    if (context.ir.types[input].kind != type_kind::record) {
++        diagnose(@context, "shader stage requires a record parameter");
++        return;
++    }
++    if (function.stage == shader_stage::vertex) {
++        if (context.vertex >= 0) {
++            diagnose(@context, "duplicate vertex stage");
++        } else if (has_position(context, input) || !has_position(context, function.result)) {
++            diagnose(@context, "vertex input must be ordinary and result must derive from Position");
++        } else {
++            context.vertex = id;
++        }
++    } else if (function.stage == shader_stage::fragment) {
++        ir_type& result = context.ir.types[function.result];
++        if (context.fragment >= 0) {
++            diagnose(@context, "duplicate fragment stage");
++        } else if (result.kind != type_kind::vector || result.width != 4
++            || result.element != context.primitives.floating) {
++            diagnose(@context, "fragment result must be vec4");
++        } else {
++            context.fragment = id;
++        }
++    }
++}
++
++fn check_overloads(mut lowering_context& context, i32 id) {
++    ir_function& function = context.ir.functions[id];
++    i32 candidate = function.previous_overload;
++    while (candidate >= 0) {
++        ir_function& other = context.ir.functions[candidate];
++        if (function.stage == other.stage && function.parameter_count == other.parameter_count) {
++            bool match = true;
++            for (i32 index = 0; index < function.parameter_count; ++index) {
++                if (context.ir.locals[function.first_local + index].type
++                    != context.ir.locals[other.first_local + index].type) {
++                    match = false;
++                    break;
++                }
++            }
++            if (match) {
++                diagnose(@context, "duplicate function signature");
++                return;
++            }
++        }
++        candidate = other.previous_overload;
++    }
++}
++
++export fn lower_function(mut lowering_context& context, i32 node) {
++    syntax_node& syntax = context.syntax.nodes[node];
++    shader_stage stage = stage_for(@context, syntax.attributes);
++    if (context.diagnostics.failed()) {
++        return;
++    }
++
++    i32 id = @context.ir.functions.append();
++    context.current_function = id;
++    mut ir_function& function = context.ir.functions[id];
++    function.name = syntax.name;
++    function.stage = stage;
++    function.previous_overload = -1;
++    if (context.functions.contains(syntax.name)) {
++        function.previous_overload = context.functions[syntax.name];
++    }
++    function.first_local = context.ir.locals.size();
++    function.first_instruction = context.ir.instructions.size();
++
++    i32 parameter = syntax.first;
++    while (parameter != 0 && !context.diagnostics.failed()) {
++        syntax_node& entry = context.syntax.nodes[parameter];
++        i32 type = resolve_type(@context, entry.type);
++        if (add_local(@context, entry.name, type, true) < 0) {
++            return;
++        }
++        ++function.parameter_count;
++        parameter = entry.next;
++    }
++    function.result = resolve_type(@context, syntax.type);
++    if (context.diagnostics.failed()) {
++        return;
++    }
++    context.current_node = node;
++    check_overloads(@context, id);
++    check_stage(@context, id);
++    if (context.diagnostics.failed()) {
++        return;
++    }
++    bool terminated = lower_block(@context, syntax.second, true);
++    if (context.diagnostics.failed()) {
++        return;
++    }
++    if (!terminated) {
++        if (function.result != context.primitives.void_type) {
++            diagnose(@context, "not all paths return a value");
++            return;
++        }
++        append_instruction(@context, opcode::ret, context.primitives.void_type, -1, -1, -1, -1);
++    }
++    function.local_count = context.ir.locals.size() - function.first_local;
++    function.instruction_count = context.ir.instructions.size() - function.first_instruction;
++    @context.functions.insert(function.name, id);
++    attach_attributes(@context, syntax.attributes, attribute_owner::function, id);
++    context.current_function = -1;
++}
+diff --git a/src/intermediate/linker.cb b/src/intermediate/linker.cb
+new file mode 100644
+index 0000000..177e1dc
+--- /dev/null
++++ b/src/intermediate/linker.cb
+@@ -0,0 +1,61 @@
++include "../ir/module.cb";
++include "context.cb";
++
++import "context.cb";
++import "../ir/module.cb";
++
++fn allocate_interface(mut lowering_context& context, i32 function,
++                      interface_direction direction, i32 type) {
++    ir_type& entry = context.ir.types[type];
++    i32 count = 1;
++    if (entry.kind == type_kind::record) {
++        count = entry.field_count;
++    }
++    i32 location = 0;
++    for (i32 index = 0; index < count; ++index) {
++        i32 member = -1;
++        i32 member_type = type;
++        i32 assigned = location;
++        i32 span = 1;
++        if (entry.kind == type_kind::record) {
++            member = entry.first_field + index;
++            ir_field& field = context.ir.fields[member];
++            member_type = field.type;
++            if (field.position) {
++                assigned = -1;
++                span = 0;
++            }
++        }
++        if (assigned >= 0 && context.ir.types[member_type].kind == type_kind::matrix) {
++            span = context.ir.types[member_type].width;
++        }
++        i32 id = @context.ir.interfaces.append();
++        mut ir_interface& interface = context.ir.interfaces[id];
++        interface.function = function;
++        interface.direction = direction;
++        interface.member = member;
++        interface.type = member_type;
++        interface.location = assigned;
++        interface.span = span;
++        location += span;
++    }
++}
++
++export fn link_stages(mut lowering_context& context) {
++    if (context.vertex >= 0 && context.fragment >= 0) {
++        i32 output = context.ir.functions[context.vertex].result;
++        i32 input = context.ir.locals[context.ir.functions[context.fragment].first_local].type;
++        if (output != input) {
++            diagnose(@context, "vertex result and fragment input types must match");
++            return;
++        }
++    }
++    for (i32 index = 0; index < context.ir.functions.size(); ++index) {
++        ir_function& function = context.ir.functions[index];
++        if (function.stage != shader_stage::helper) {
++            i32 input = context.ir.locals[function.first_local].type;
++            allocate_interface(@context, index, interface_direction::input, input);
++            allocate_interface(@context, index, interface_direction::output, function.result);
++        }
++    }
++}
+diff --git a/src/intermediate/program.cb b/src/intermediate/program.cb
+new file mode 100644
+index 0000000..30641d8
+--- /dev/null
++++ b/src/intermediate/program.cb
+@@ -0,0 +1,47 @@
++include "../frontend/ast/syntax.cb";
++include "../frontend/source.cb";
++include "context.cb";
++include "type.cb";
++include "declaration.cb";
++include "function.cb";
++include "linker.cb";
++
++import "context.cb";
++import "type.cb";
++import "declaration.cb";
++import "function.cb";
++import "linker.cb";
++import "../frontend/source.cb";
++import "../frontend/ast/syntax.cb";
++
++export fn lower_program(mut lowering_context& context, mut source_file& source) -> bool {
++    initialize_types(@context, @source);
++    i32 declaration = context.syntax.nodes[context.syntax.root].first;
++    while (declaration != 0 && !context.diagnostics.failed()) {
++        context.current_node = declaration;
++        syntax_node& entry = context.syntax.nodes[declaration];
++        switch (entry.kind) {
++            case syntax_kind::record: {
++                lower_record(@context, declaration);
++                break;
++            }
++            case syntax_kind::uniform: {
++                lower_uniform(@context, declaration);
++                break;
++            }
++            case syntax_kind::function: {
++                lower_function(@context, declaration);
++                break;
++            }
++            default: {
++                diagnose(@context, "invalid declaration");
++                break;
++            }
++        }
++        declaration = entry.next;
++    }
++    if (!context.diagnostics.failed()) {
++        link_stages(@context);
++    }
++    return !context.diagnostics.failed();
++}
+diff --git a/src/intermediate/statement.cb b/src/intermediate/statement.cb
+new file mode 100644
+index 0000000..7f1bd42
+--- /dev/null
++++ b/src/intermediate/statement.cb
+@@ -0,0 +1,178 @@
++include "../ir/module.cb";
++include "../frontend/ast/syntax.cb";
++include "context.cb";
++include "type.cb";
++include "expression/expression.cb";
++
++import "context.cb";
++import "type.cb";
++import "expression/expression.cb";
++import "../frontend/ast/syntax.cb";
++import "../ir/module.cb";
++
++export fn add_local(mut lowering_context& context, i32 name, i32 type, bool parameter) -> i32 {
++    if (type <= context.primitives.void_type) {
++        diagnose(@context, "invalid local type");
++        return -1;
++    }
++    ir_function& function = context.ir.functions[context.current_function];
++    if (context.locals.contains(name) && context.locals[name] >= function.first_local) {
++        diagnose(@context, "duplicate local name");
++        return -1;
++    }
++
++    i32 id = @context.ir.locals.append();
++    context.ir.locals[id].name = name;
++    context.ir.locals[id].type = type;
++    context.ir.locals[id].parameter = parameter;
++    @context.locals.insert(name, id);
++    return id;
++}
++
++export fn lower_block(mut lowering_context& context, i32 block, bool outer) -> bool {
++    bool terminated = false;
++    i32 statement = context.syntax.nodes[block].first;
++    while (statement != 0 && !context.diagnostics.failed()) {
++        context.current_node = statement;
++        if (terminated) {
++            diagnose(@context, "unreachable statement");
++            break;
++        }
++        terminated = lower_statement(@context, statement, outer);
++        statement = context.syntax.nodes[statement].next;
++    }
++    return terminated;
++}
++
++fn lower_return(mut lowering_context& context, syntax_node& syntax) -> bool {
++    i32 result = context.ir.functions[context.current_function].result;
++    i32 value = -1;
++    if (syntax.first != 0) {
++        typed_value returned = load_value(@context, lower_expression(@context, syntax.first));
++        if (returned.type != result || result == context.primitives.void_type) {
++            diagnose(@context, "return type mismatch");
++            return false;
++        }
++        value = returned.value;
++    } else if (result != context.primitives.void_type) {
++        diagnose(@context, "missing return value");
++        return false;
++    }
++    append_instruction(@context, opcode::ret, context.primitives.void_type, value, -1, -1, -1);
++    return true;
++}
++
++fn lower_conditional(mut lowering_context& context, syntax_node& syntax) -> bool {
++    typed_value condition = load_value(@context, lower_expression(@context, syntax.first));
++    if (condition.type != context.primitives.boolean) {
++        diagnose(@context, "condition must be bool");
++        return false;
++    }
++    i32 skip = append_instruction(@context, opcode::branch_false, context.primitives.void_type,
++        condition.value, -1, -1, -1);
++    bool yes_returns = lower_block(@context, syntax.second, false);
++    if (context.diagnostics.failed()) {
++        return false;
++    }
++    if (syntax.third == 0) {
++        context.ir.instructions[skip].b = context.ir.instructions.size();
++        return false;
++    }
++    i32 jump = -1;
++    if (!yes_returns) {
++        jump = append_instruction(@context, opcode::branch, context.primitives.void_type, -1, -1, -1, -1);
++    }
++    context.ir.instructions[skip].b = context.ir.instructions.size();
++    bool no_returns = lower_block(@context, syntax.third, false);
++    if (jump >= 0) {
++        context.ir.instructions[jump].a = context.ir.instructions.size();
++    }
++    return yes_returns && no_returns;
++}
++
++fn lower_while(mut lowering_context& context, syntax_node& syntax) {
++    i32 head = context.ir.instructions.size();
++    typed_value condition = load_value(@context, lower_expression(@context, syntax.first));
++    if (condition.type != context.primitives.boolean) {
++        diagnose(@context, "condition must be bool");
++        return;
++    }
++    i32 skip = append_instruction(@context, opcode::branch_false, context.primitives.void_type,
++        condition.value, -1, -1, -1);
++    bool returns = lower_block(@context, syntax.second, false);
++    if (context.diagnostics.failed()) {
++        return;
++    }
++    if (!returns) {
++        append_instruction(@context, opcode::branch, context.primitives.void_type, head, -1, -1, -1);
++    }
++    context.ir.instructions[skip].b = context.ir.instructions.size();
++}
++
++fn lower_variable(mut lowering_context& context, syntax_node& syntax, bool outer) {
++    if (!outer) {
++        diagnose(@context, "nested local declarations are not yet supported");
++        return;
++    }
++    i32 type = resolve_type(@context, syntax.type);
++    if (type <= context.primitives.void_type) {
++        diagnose(@context, "invalid local type");
++        return;
++    }
++    i32 value = -1;
++    if (syntax.first != 0) {
++        typed_value initial = load_value(@context, lower_expression(@context, syntax.first));
++        if (initial.type != type) {
++            diagnose(@context, "initializer type mismatch");
++            return;
++        }
++        value = initial.value;
++    } else {
++        value = append_instruction(@context, opcode::zero, type, -1, -1, -1, -1);
++    }
++    i32 local = add_local(@context, syntax.name, type, false);
++    if (local < 0 || context.diagnostics.failed()) {
++        return;
++    }
++    i32 address = append_instruction(@context, opcode::local_address, type, local, -1, -1, -1);
++    append_instruction(@context, opcode::store, context.primitives.void_type, address, value, -1, -1);
++}
++
++fn lower_assignment(mut lowering_context& context, syntax_node& syntax) {
++    typed_value left = lower_expression(@context, syntax.first);
++    if (!left.address) {
++        diagnose(@context, "assignment requires a mutable local or member");
++        return;
++    }
++    typed_value right = load_value(@context, lower_expression(@context, syntax.second));
++    if (left.type != right.type) {
++        diagnose(@context, "assignment type mismatch");
++        return;
++    }
++    append_instruction(@context, opcode::store, context.primitives.void_type, left.value, right.value, -1, -1);
++}
++
++fn lower_statement(mut lowering_context& context, i32 node, bool outer) -> bool {
++    syntax_node& syntax = context.syntax.nodes[node];
++    switch (syntax.kind) {
++        case syntax_kind::return_statement: return lower_return(@context, syntax);
++        case syntax_kind::conditional: return lower_conditional(@context, syntax);
++        case syntax_kind::while_statement: {
++            lower_while(@context, syntax);
++            break;
++        }
++        case syntax_kind::variable: {
++            lower_variable(@context, syntax, outer);
++            break;
++        }
++        case syntax_kind::assignment: {
++            lower_assignment(@context, syntax);
++            break;
++        }
++        default: {
++            diagnose(@context, "invalid statement");
++            break;
++        }
++    }
++    return false;
++}
+diff --git a/src/intermediate/type.cb b/src/intermediate/type.cb
+new file mode 100644
+index 0000000..a06c8c0
+--- /dev/null
++++ b/src/intermediate/type.cb
+@@ -0,0 +1,167 @@
++include "../ir/module.cb";
++include "../frontend/ast/native_types.cb";
++include "../frontend/ast/syntax.cb";
++include "../frontend/token.cb";
++include "../frontend/source.cb";
++include "context.cb";
++include <std>;
++
++import "context.cb";
++import "../frontend/source.cb";
++import "../frontend/token.cb";
++import "../frontend/ast/syntax.cb";
++import "../frontend/ast/native_types.cb";
++import "../ir/module.cb";
++import <std::string_view>;
++
++export fn add_type(mut lowering_context& context, type_kind kind, i32 element, i32 width, i32 name) -> i32 {
++    i32 id = @context.ir.types.append();
++    mut ir_type& entry = context.ir.types[id];
++    entry.kind = kind;
++    entry.element = element;
++    entry.width = width;
++    entry.name = name;
++    entry.base = -1;
++    if (name != 0) {
++        @context.types.insert(name, id);
++    }
++    return id;
++}
++
++export fn composite(mut lowering_context& context, type_kind kind, i32 element, i32 width) -> i32 {
++    for (i32 index = 0; index < context.ir.types.size(); ++index) {
++        ir_type& entry = context.ir.types[index];
++        if (entry.kind == kind && entry.element == element && entry.width == width) {
++            return index;
++        }
++    }
++    return add_type(@context, kind, element, width, 0);
++}
++
++fn primitive(mut lowering_context& context, mut source_file& source,
++             char* name, type_kind kind) -> i32 {
++    i32 symbol = @source.identifiers.intern(std::string_view(name));
++    i32 id = add_type(@context, kind, -1, 0, 0);
++    @context.types.insert(symbol, id);
++    return id;
++}
++
++export fn initialize_types(mut lowering_context& context, mut source_file& source) {
++    context.primitives.void_type = primitive(@context, @source, "void", type_kind::void_type);
++    context.primitives.boolean = primitive(@context, @source, "bool", type_kind::boolean);
++    context.primitives.signed_integer = primitive(@context, @source, "i32", type_kind::signed_integer);
++    context.primitives.unsigned_integer = primitive(@context, @source, "u32", type_kind::unsigned_integer);
++    context.primitives.floating = primitive(@context, @source, "f32", type_kind::floating);
++    context.symbols.stage = @source.identifiers.intern(std::string_view("stage"));
++    context.symbols.vertex = @source.identifiers.intern(std::string_view("vertex"));
++    context.symbols.fragment = @source.identifiers.intern(std::string_view("fragment"));
++    context.symbols.position = @source.identifiers.intern(std::string_view("position"));
++    context.symbols.position_type = @source.identifiers.intern(std::string_view("Position"));
++    i32 x = @source.identifiers.intern(std::string_view("x"));
++    @context.vector_components.insert(x, 0);
++    i32 y = @source.identifiers.intern(std::string_view("y"));
++    @context.vector_components.insert(y, 1);
++    i32 z = @source.identifiers.intern(std::string_view("z"));
++    @context.vector_components.insert(z, 2);
++    i32 w = @source.identifiers.intern(std::string_view("w"));
++    @context.vector_components.insert(w, 3);
++    context.symbols.dot = @source.identifiers.intern(std::string_view("dot"));
++    context.symbols.maximum = @source.identifiers.intern(std::string_view("max"));
++
++    i32 vector = composite(@context, type_kind::vector, context.primitives.floating, 4);
++    i32 position = add_type(@context, type_kind::record, -1, 0, context.symbols.position_type);
++    i32 field = @context.ir.fields.append();
++    context.ir.fields[field].name = context.symbols.position;
++    context.ir.fields[field].type = vector;
++    context.ir.fields[field].position = true;
++    context.ir.types[position].first_field = field;
++    context.ir.types[position].field_count = 1;
++}
++
++// Named types are resolved through the interned-symbol map, not source text.
++export fn resolve_type(mut lowering_context& context, i32 node) -> i32 {
++    if (node == 0) {
++        return context.primitives.void_type;
++    }
++    context.current_node = node;
++    syntax_node& syntax = context.syntax.nodes[node];
++    native_type_kind native = context.natives.lookup(syntax.name);
++    i32 width = 0;
++    switch (native) {
++        case native_type_kind::none: {
++            if (context.types.contains(syntax.name)) {
++                return context.types[syntax.name];
++            }
++            diagnose(@context, "unknown type");
++            return -1;
++        }
++        case native_type_kind::vector: {
++            if (syntax.value_count == 0) {
++                diagnose(@context, "vector width is required");
++                return -1;
++            }
++            std::string_view spelling = context.source.spelling(syntax.value_first);
++            if (spelling.size() == 1) {
++                width = (i32)(u08)spelling.data()[0] - 48;
++            }
++            break;
++        }
++        case native_type_kind::fixed_vector: {
++            width = context.natives.width(syntax.name);
++            break;
++        }
++        case native_type_kind::matrix4: {
++            return composite(@context, type_kind::matrix, context.primitives.floating, 4);
++        }
++    }
++    if (width < 2 || width > 4) {
++        diagnose(@context, "unsupported vector width");
++        return -1;
++    }
++    i32 element = context.primitives.floating;
++    if (syntax.second != 0) {
++        element = resolve_type(@context, syntax.second);
++    }
++    if (element < 0 || !is_scalar(context, element)) {
++        diagnose(@context, "unsupported vector element type");
++        return -1;
++    }
++    return composite(@context, type_kind::vector, element, width);
++}
++
++export fn is_scalar(lowering_context& context, i32 type) -> bool {
++    if (type < 0) {
++        return false;
++    }
++    type_kind kind = context.ir.types[type].kind;
++    return kind == type_kind::boolean || kind == type_kind::signed_integer
++        || kind == type_kind::unsigned_integer || kind == type_kind::floating;
++}
++
++export fn is_numeric_scalar(lowering_context& context, i32 type) -> bool {
++    return is_scalar(context, type) && type != context.primitives.boolean;
++}
++
++export fn component_type(lowering_context& context, i32 type) -> i32 {
++    if (is_scalar(context, type)) {
++        return type;
++    }
++    if (type >= 0 && context.ir.types[type].kind == type_kind::vector) {
++        return context.ir.types[type].element;
++    }
++    return -1;
++}
++
++export fn component_count(lowering_context& context, i32 type) -> i32 {
++    if (is_scalar(context, type)) {
++        return 1;
++    }
++    if (type >= 0 && context.ir.types[type].kind == type_kind::vector) {
++        return context.ir.types[type].width;
++    }
++    return 0;
++}
++
++export fn is_numeric(lowering_context& context, i32 type) -> bool {
++    return is_numeric_scalar(context, component_type(context, type));
++}
+diff --git a/src/ir.cb b/src/ir.cb
+deleted file mode 100644
+index 3917342..0000000
+--- a/src/ir.cb
++++ /dev/null
+@@ -1,286 +0,0 @@
+-include "lexer.cb";
+-import "lexer.cb";
+-
+-// All IDs are zero-based. -1 denotes no ID. Instruction IDs also name
+-// their results; branch and store instructions have no value result.
+-export class IrType {
+-    i32 kind; // 0 void, 1 bool, 2 i32, 3 u32, 4 f32, 5 vector, 6 matrix, 7 record
+-    i32 element;
+-    i32 width;
+-    i32 name;
+-    i32 base;
+-    i32 first_field;
+-    i32 field_count;
+-}
+-
+-export class IrField {
+-    i32 name;
+-    i32 type;
+-    i32 position; // 0 ordinary, 1 distinguished Position member
+-}
+-
+-export class IrUniform {
+-    i32 name;
+-    i32 type;
+-    i32 set;
+-    i32 binding;
+-}
+-
+-export class IrFunction {
+-    i32 name;
+-    i32 stage; // 0 helper, 1 vertex, 2 fragment
+-    i32 result;
+-    i32 first_local;
+-    i32 parameter_count;
+-    i32 local_count;
+-    i32 first_instruction;
+-    i32 instruction_count;
+-}
+-
+-export class IrLocal {
+-    i32 name;
+-    i32 type;
+-    bool parameter;
+-}
+-
+-export class IrInstruction {
+-    i32 opcode;
+-    i32 type;
+-    i32 a;
+-    i32 b;
+-    i32 c;
+-    i32 d;
+-}
+-
+-export class IrInterface {
+-    i32 function;
+-    i32 direction; // 0 input, 1 output
+-    i32 member; // flattened record member ID; -1 for scalar/vector result
+-    i32 type;
+-    i32 location; // -1 for distinguished Position
+-    i32 span;
+-}
+-
+-export class IrAttribute {
+-    i32 owner_kind; // 0 type, 1 field, 2 uniform, 3 function
+-    i32 owner;
+-    i32 key;
+-    i32 value_first;
+-    i32 value_count;
+-}
+-
+-export class IrModule {
+-    IrType types[128];
+-    IrField fields[512];
+-    IrUniform uniforms[128];
+-    IrFunction functions[128];
+-    IrLocal locals[1024];
+-    IrInstruction instructions[4096];
+-    IrInterface interfaces[1024];
+-    IrAttribute attributes[1024];
+-    i32 type_count;
+-    i32 field_count;
+-    i32 uniform_count;
+-    i32 function_count;
+-    i32 local_count;
+-    i32 instruction_count;
+-    i32 interface_count;
+-    i32 attribute_count;
+-}
+-
+-// Opcode constants are shared by the frontend and the writer.
+-export enum class Op : i32 {
+-    literal = 1, zero, local_address, member_address, uniform_value,
+-    load, store, extract, construct, convert, negate, logical_not,
+-    add, subtract, multiply, divide, equal, not_equal, less, less_equal,
+-    greater, greater_equal, branch, branch_false, ret, call, dot, maximum
+-}
+-
+-fn field(mut void* out, i32 n) { write_char(32, out); write_number(out, n); }
+-fn name_field(Source& s, i32 n, mut void* out) {
+-    write_char(32, out);
+-    if (n == -2) { write_text("position", out); }
+-    else if (n == -3) { write_text("Position", out); }
+-    else { write_token(s, n, out); }
+-}
+-fn end_line(mut void* out) { write_char(10, out); }
+-
+-fn hex_digit(i32 value) -> i32 {
+-    if (value < 10) { return 48 + value; }
+-    return 87 + value;
+-}
+-fn attribute_value(Source& s, IrAttribute a, mut void* out) {
+-    if (a.value_count == 0) { write_text("-", out); return; }
+-    Token first = s.tokens[a.value_first];
+-    Token last = s.tokens[a.value_first + a.value_count - 1];
+-    for (i32 i = first.start; i < last.start + last.size; ++i) {
+-        i32 byte = s.bytes[i];
+-        write_char(hex_digit(byte / 16), out);
+-        write_char(hex_digit(byte % 16), out);
+-    }
+-}
+-
+-export fn write_ir(Source& s, IrModule& m, mut void* out) -> bool {
+-    write_text("RTSL-IR 1\n", out);
+-    for (i32 i = 0; i < m.type_count; ++i) {
+-        IrType t = m.types[i];
+-        write_text("type", out); field(out, i); field(out, t.kind);
+-        field(out, t.element); field(out, t.width); name_field(s, t.name, out);
+-        field(out, t.base); field(out, t.first_field); field(out, t.field_count);
+-        end_line(out);
+-    }
+-    for (i32 i = 0; i < m.field_count; ++i) {
+-        IrField t = m.fields[i];
+-        write_text("field", out); field(out, i); name_field(s, t.name, out);
+-        field(out, t.type); field(out, t.position); end_line(out);
+-    }
+-    for (i32 i = 0; i < m.uniform_count; ++i) {
+-        IrUniform t = m.uniforms[i];
+-        write_text("uniform", out); field(out, i); name_field(s, t.name, out);
+-        field(out, t.type); field(out, t.set); field(out, t.binding); end_line(out);
+-    }
+-    for (i32 i = 0; i < m.function_count; ++i) {
+-        IrFunction t = m.functions[i];
+-        write_text("function", out); field(out, i); name_field(s, t.name, out);
+-        field(out, t.stage); field(out, t.result); field(out, t.first_local);
+-        field(out, t.parameter_count); field(out, t.local_count);
+-        field(out, t.first_instruction); field(out, t.instruction_count); end_line(out);
+-    }
+-    for (i32 i = 0; i < m.local_count; ++i) {
+-        IrLocal t = m.locals[i];
+-        write_text("local", out); field(out, i); name_field(s, t.name, out);
+-        field(out, t.type);
+-        if (t.parameter) { field(out, 1); } else { field(out, 0); }
+-        end_line(out);
+-    }
+-    for (i32 i = 0; i < m.interface_count; ++i) {
+-        IrInterface t = m.interfaces[i];
+-        write_text("interface", out); field(out, t.function); field(out, t.direction);
+-        field(out, t.member); field(out, t.type); field(out, t.location);
+-        field(out, t.span); end_line(out);
+-    }
+-    for (i32 i = 0; i < m.attribute_count; ++i) {
+-        IrAttribute t = m.attributes[i];
+-        write_text("attribute", out); field(out, t.owner_kind); field(out, t.owner);
+-        name_field(s, t.key, out); write_char(32, out);
+-        attribute_value(s, t, out); end_line(out);
+-    }
+-    for (i32 i = 0; i < m.instruction_count; ++i) {
+-        IrInstruction t = m.instructions[i];
+-        write_text("inst", out); field(out, i); field(out, t.opcode); field(out, t.type);
+-        if (t.opcode == (i32)Op::literal) {
+-            name_field(s, t.a, out);
+-        } else { field(out, t.a); }
+-        field(out, t.b); field(out, t.c); field(out, t.d); end_line(out);
+-    }
+-    write_text("end\n", out);
+-    return ferror(out) == 0;
+-}
+-
+-// Structural validation of the frontend's v1 output. Semantic operand
+-// compatibility is checked during lowering; this pass independently checks
+-// references, result categories, field selectors and function boundaries.
+-fn address_opcode(i32 op) -> bool {
+-    return op == (i32)Op::local_address || op == (i32)Op::member_address;
+-}
+-fn earlier(IrModule& m, IrFunction f, i32 current, i32 id, bool address) -> bool {
+-    if (id < f.first_instruction || id >= current) { return false; }
+-    IrInstruction t = m.instructions[id];
+-    return t.type != 0 && address_opcode(t.opcode) == address;
+-}
+-fn branch_target(IrFunction f, i32 id) -> bool {
+-    return id >= f.first_instruction && id < f.first_instruction + f.instruction_count;
+-}
+-fn verify_instruction(IrModule& m, IrFunction f, i32 id, i32 function) -> bool {
+-    IrInstruction t = m.instructions[id];
+-    if (t.type < 0 || t.type >= m.type_count) { return false; }
+-    i32 op = t.opcode;
+-    if (op == (i32)Op::literal || op == (i32)Op::zero) { return t.type != 0; }
+-    if (op == (i32)Op::local_address) {
+-        return t.a >= f.first_local && t.a < f.first_local + f.local_count
+-            && t.type == m.locals[t.a].type;
+-    }
+-    if (op == (i32)Op::uniform_value) {
+-        return t.a >= 0 && t.a < m.uniform_count && t.type == m.uniforms[t.a].type;
+-    }
+-    if (op == (i32)Op::member_address || op == (i32)Op::extract) {
+-        if (!earlier(m, f, id, t.a, op == (i32)Op::member_address)) { return false; }
+-        IrType base = m.types[m.instructions[t.a].type];
+-        if (base.kind == 7) {
+-            return t.b >= 0 && t.b < base.field_count && m.fields[base.first_field + t.b].type == t.type;
+-        }
+-        return base.kind == 5 && t.b >= 0 && t.b < base.width && base.element == t.type;
+-    }
+-    if (op == (i32)Op::load) {
+-        return earlier(m, f, id, t.a, true) && m.instructions[t.a].type == t.type;
+-    }
+-    if (op == (i32)Op::store) {
+-        return t.type == 0 && earlier(m, f, id, t.a, true) && earlier(m, f, id, t.b, false)
+-            && m.instructions[t.a].type == m.instructions[t.b].type;
+-    }
+-    if (op == (i32)Op::branch || op == (i32)Op::branch_false) {
+-        if (t.type != 0) { return false; }
+-        if (op == (i32)Op::branch) { return branch_target(f, t.a); }
+-        return earlier(m, f, id, t.a, false) && m.instructions[t.a].type == 1
+-            && branch_target(f, t.b) && branch_target(f, id + 1);
+-    }
+-    if (op == (i32)Op::ret) {
+-        if (t.type != 0) { return false; }
+-        if (f.result == 0) { return t.a == -1; }
+-        return earlier(m, f, id, t.a, false) && m.instructions[t.a].type == f.result;
+-    }
+-    if (op == (i32)Op::call) {
+-        if (t.a < 0 || t.a >= function) { return false; }
+-        IrFunction callee = m.functions[t.a];
+-        if (callee.stage != 0 || callee.parameter_count > 3 || callee.result != t.type || t.type == 0) { return false; }
+-        i32[3] args;
+-        args[0] = t.b; args[1] = t.c; args[2] = t.d;
+-        for (i32 i = 0; i < 3; ++i) {
+-            if (i < callee.parameter_count) {
+-                if (!earlier(m, f, id, args[i], false)
+-                    || m.instructions[args[i]].type != m.locals[callee.first_local + i].type) { return false; }
+-            } else if (args[i] != -1) { return false; }
+-        }
+-        return true;
+-    }
+-    if (op == (i32)Op::construct) {
+-        if (m.types[t.type].kind != 5 || !earlier(m, f, id, t.a, false)) { return false; }
+-        i32[3] args; 
+-        args[0] = t.b; 
+-        args[1] = t.c; 
+-        args[2] = t.d;
+-        bool ended = false;
+-        for (i32 i = 0; i < 3; ++i) {
+-            if (args[i] == -1) { ended = true; }
+-            else if (ended || !earlier(m, f, id, args[i], false)) { return false; }
+-        }
+-        return true;
+-    }
+-    if (op == (i32)Op::convert || op == (i32)Op::negate || op == (i32)Op::logical_not) {
+-        return t.type != 0 && earlier(m, f, id, t.a, false);
+-    }
+-    if ((op >= (i32)Op::add && op <= (i32)Op::greater_equal)
+-        || op == (i32)Op::dot || op == (i32)Op::maximum) {
+-        return t.type != 0 && earlier(m, f, id, t.a, false) && earlier(m, f, id, t.b, false);
+-    }
+-    return false;
+-}
+-
+-export fn verify_ir(IrModule& m) -> bool {
+-    i32 next_instruction = 0;
+-    i32 next_local = 0;
+-    for (i32 i = 0; i < m.function_count; ++i) {
+-        IrFunction f = m.functions[i];
+-        if (f.first_instruction != next_instruction || f.first_local != next_local
+-            || f.instruction_count <= 0 || f.local_count < f.parameter_count
+-            || f.instruction_count > m.instruction_count - next_instruction
+-            || f.local_count > m.local_count - next_local) { return false; }
+-        next_instruction += f.instruction_count;
+-        next_local += f.local_count;
+-        if (m.instructions[next_instruction - 1].opcode != (i32)Op::ret) { return false; }
+-        for (i32 j = f.first_instruction; j < next_instruction; ++j) {
+-            if (!verify_instruction(m, f, j, i)) { return false; }
+-        }
+-    }
+-    return next_instruction == m.instruction_count && next_local == m.local_count;
+-}
+diff --git a/src/ir/module.cb b/src/ir/module.cb
+new file mode 100644
+index 0000000..343073e
+--- /dev/null
++++ b/src/ir/module.cb
+@@ -0,0 +1,145 @@
++include "../core/typed_pool.cb";
++
++import "../core/typed_pool.cb";
++
++export enum class type_kind : u08 {
++    void_type,
++    boolean,
++    signed_integer,
++    unsigned_integer,
++    floating,
++    vector,
++    matrix,
++    record
++}
++
++export enum class shader_stage : u08 {
++    helper,
++    vertex,
++    fragment
++}
++
++export enum class interface_direction : u08 {
++    input,
++    output
++}
++
++export enum class attribute_owner : u08 {
++    type,
++    field,
++    uniform,
++    function
++}
++
++// Opcode constants are shared by the frontend and the writer.
++export enum class opcode : i32 {
++    invalid = 0,
++    literal = 1,
++    zero,
++    local_address,
++    member_address,
++    uniform_value,
++    load,
++    store,
++    extract,
++    construct,
++    convert,
++    negate,
++    logical_not,
++    add,
++    subtract,
++    multiply,
++    divide,
++    equal,
++    not_equal,
++    less,
++    less_equal,
++    greater,
++    greater_equal,
++    branch,
++    branch_false,
++    ret,
++    call,
++    dot,
++    maximum
++}
++
++// All IDs are zero-based. -1 denotes no ID. Instruction IDs also name
++// their results; branch and store instructions have no value result.
++export class ir_type {
++    type_kind kind;
++    i32 element;
++    i32 width;
++    i32 name;
++    i32 base;
++    i32 first_field;
++    i32 field_count;
++}
++
++export class ir_field {
++    i32 name;
++    i32 type;
++    bool position;
++}
++
++export class ir_uniform {
++    i32 name;
++    i32 type;
++    i32 set;
++    i32 binding;
++}
++
++export class ir_function {
++    i32 name;
++    shader_stage stage;
++    i32 previous_overload;
++    i32 result;
++    i32 first_local;
++    i32 parameter_count;
++    i32 local_count;
++    i32 first_instruction;
++    i32 instruction_count;
++}
++
++export class ir_local {
++    i32 name;
++    i32 type;
++    bool parameter;
++}
++
++export class ir_instruction {
++    opcode operation;
++    i32 type;
++    i32 a;
++    i32 b;
++    i32 c;
++    i32 d;
++}
++
++export class ir_interface {
++    i32 function;
++    interface_direction direction;
++    i32 member; // flattened record member ID; -1 for scalar/vector result
++    i32 type;
++    i32 location; // -1 for distinguished Position
++    i32 span;
++}
++
++export class ir_attribute {
++    attribute_owner owner_kind;
++    i32 owner;
++    i32 key;
++    i32 value_first;
++    i32 value_count;
++}
++
++export class ir_module {
++    typed_pool<ir_type> types;
++    typed_pool<ir_field> fields;
++    typed_pool<ir_uniform> uniforms;
++    typed_pool<ir_function> functions;
++    typed_pool<ir_local> locals;
++    typed_pool<ir_instruction> instructions;
++    typed_pool<ir_interface> interfaces;
++    typed_pool<ir_attribute> attributes;
++}
+diff --git a/src/ir/verify.cb b/src/ir/verify.cb
+new file mode 100644
+index 0000000..750afae
+--- /dev/null
++++ b/src/ir/verify.cb
+@@ -0,0 +1,165 @@
++include "module.cb";
++
++import "module.cb";
++
++// Structural validation of the frontend's v1 output. Semantic operand
++// compatibility is checked during lowering; this pass independently checks
++// references, result categories, field selectors and function boundaries.
++
++fn address_opcode(opcode operation) -> bool {
++    return operation == opcode::local_address || operation == opcode::member_address;
++}
++
++fn earlier(ir_module& ir, ir_function& owner, i32 current, i32 index, bool address) -> bool {
++    if (index < owner.first_instruction || index >= current) {
++        return false;
++    }
++    ir_instruction& instruction = ir.instructions[index];
++    return ir.types[instruction.type].kind != type_kind::void_type && address_opcode(instruction.operation) == address;
++}
++
++fn branch_target(ir_function& owner, i32 index) -> bool {
++    return index >= owner.first_instruction && index < owner.first_instruction + owner.instruction_count;
++}
++
++fn verify_instruction(ir_module& ir, ir_function& owner, i32 index, i32 function) -> bool {
++    ir_instruction& instruction = ir.instructions[index];
++    if (instruction.type < 0 || instruction.type >= ir.types.size()) {
++        return false;
++    }
++    opcode operation = instruction.operation;
++    if (operation == opcode::literal || operation == opcode::zero) {
++        return ir.types[instruction.type].kind != type_kind::void_type;
++    }
++    if (operation == opcode::local_address) {
++        return instruction.a >= owner.first_local && instruction.a < owner.first_local + owner.local_count
++            && instruction.type == ir.locals[instruction.a].type;
++    }
++    if (operation == opcode::uniform_value) {
++        return instruction.a >= 0 && instruction.a < ir.uniforms.size() && instruction.type == ir.uniforms[instruction.a].type;
++    }
++    if (operation == opcode::member_address || operation == opcode::extract) {
++        if (!earlier(ir, owner, index, instruction.a, operation == opcode::member_address)) {
++            return false;
++        }
++        ir_type& base = ir.types[ir.instructions[instruction.a].type];
++        if (base.kind == type_kind::record) {
++            return instruction.b >= 0 && instruction.b < base.field_count && ir.fields[base.first_field + instruction.b].type == instruction.type;
++        }
++        return base.kind == type_kind::vector && instruction.b >= 0 && instruction.b < base.width && base.element == instruction.type;
++    }
++    if (operation == opcode::load) {
++        return earlier(ir, owner, index, instruction.a, true) && ir.instructions[instruction.a].type == instruction.type;
++    }
++    if (operation == opcode::store) {
++        return ir.types[instruction.type].kind == type_kind::void_type && earlier(ir, owner, index, instruction.a, true) && earlier(ir, owner, index, instruction.b, false)
++            && ir.instructions[instruction.a].type == ir.instructions[instruction.b].type;
++    }
++    if (operation == opcode::branch || operation == opcode::branch_false) {
++        if (ir.types[instruction.type].kind != type_kind::void_type) {
++            return false;
++        }
++        if (operation == opcode::branch) {
++            return branch_target(owner, instruction.a);
++        }
++        return earlier(ir, owner, index, instruction.a, false) && ir.types[ir.instructions[instruction.a].type].kind == type_kind::boolean
++            && branch_target(owner, instruction.b) && branch_target(owner, index + 1);
++    }
++    if (operation == opcode::ret) {
++        if (ir.types[instruction.type].kind != type_kind::void_type) {
++            return false;
++        }
++        if (ir.types[owner.result].kind == type_kind::void_type) {
++            return instruction.a == -1;
++        }
++        return earlier(ir, owner, index, instruction.a, false) && ir.instructions[instruction.a].type == owner.result;
++    }
++    if (operation == opcode::call) {
++        if (instruction.a < 0 || instruction.a >= function) {
++            return false;
++        }
++        ir_function& callee = ir.functions[instruction.a];
++        if (callee.stage != shader_stage::helper || callee.parameter_count > 3 || callee.result != instruction.type || ir.types[instruction.type].kind == type_kind::void_type) {
++            return false;
++        }
++        i32[3] arguments;
++        arguments[0] = instruction.b;
++        arguments[1] = instruction.c;
++        arguments[2] = instruction.d;
++        for (i32 argument = 0; argument < 3; ++argument) {
++            if (argument < callee.parameter_count) {
++                if (!earlier(ir, owner, index, arguments[argument], false)
++                    || ir.instructions[arguments[argument]].type != ir.locals[callee.first_local + argument].type) {
++                    return false;
++                }
++            } else if (arguments[argument] != -1) {
++                return false;
++            }
++        }
++        return true;
++    }
++    if (operation == opcode::construct) {
++        if (ir.types[instruction.type].kind != type_kind::vector || !earlier(ir, owner, index, instruction.a, false)) {
++            return false;
++        }
++        i32[3] arguments;
++        arguments[0] = instruction.b;
++        arguments[1] = instruction.c;
++        arguments[2] = instruction.d;
++        bool ended = false;
++        for (i32 argument = 0; argument < 3; ++argument) {
++            if (arguments[argument] == -1) {
++                ended = true;
++            } else if (ended || !earlier(ir, owner, index, arguments[argument], false)) {
++                return false;
++            }
++        }
++        return true;
++    }
++    if (operation == opcode::convert || operation == opcode::negate || operation == opcode::logical_not) {
++        return ir.types[instruction.type].kind != type_kind::void_type && earlier(ir, owner, index, instruction.a, false);
++    }
++    switch (operation) {
++        case opcode::add:
++        case opcode::subtract:
++        case opcode::multiply:
++        case opcode::divide:
++        case opcode::equal:
++        case opcode::not_equal:
++        case opcode::less:
++        case opcode::less_equal:
++        case opcode::greater:
++        case opcode::greater_equal:
++        case opcode::dot:
++        case opcode::maximum:
++            return ir.types[instruction.type].kind != type_kind::void_type
++                && earlier(ir, owner, index, instruction.a, false)
++                && earlier(ir, owner, index, instruction.b, false);
++        default: return false;
++    }
++}
++
++export fn verify_ir(ir_module& ir) -> bool {
++    i32 next_instruction = 0;
++    i32 next_local = 0;
++    for (i32 function = 0; function < ir.functions.size(); ++function) {
++        ir_function& owner = ir.functions[function];
++        if (owner.first_instruction != next_instruction || owner.first_local != next_local
++            || owner.instruction_count <= 0 || owner.local_count < owner.parameter_count
++            || owner.instruction_count > ir.instructions.size() - next_instruction
++            || owner.local_count > ir.locals.size() - next_local) {
++                return false;
++            }
++        next_instruction += owner.instruction_count;
++        next_local += owner.local_count;
++        if (ir.instructions[next_instruction - 1].operation != opcode::ret) {
++            return false;
++        }
++        for (i32 j = owner.first_instruction; j < next_instruction; ++j) {
++            if (!verify_instruction(ir, owner, j, function)) {
++                return false;
++            }
++        }
++    }
++    return next_instruction == ir.instructions.size() && next_local == ir.locals.size();
++}
+diff --git a/src/ir/write.cb b/src/ir/write.cb
+new file mode 100644
+index 0000000..bff2059
+--- /dev/null
++++ b/src/ir/write.cb
+@@ -0,0 +1,217 @@
++include "module.cb";
++include "../frontend/source.cb";
++include "../frontend/token.cb";
++include "../core/file.cb";
++include <std>;
++
++import "module.cb";
++import "../frontend/source.cb";
++import "../frontend/token.cb";
++import "../core/file.cb";
++import <std::string_view>;
++
++extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
++extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
++
++class artifact_writer {
++    mut void* stream;
++
++    fn artifact_writer(mut this, mut void* stream) : this.stream = stream {}
++
++    fn text(this, char* value) {
++        fputs(value, this.stream);
++    }
++
++    fn character(this, i32 value) {
++        fputc(value, this.stream);
++    }
++
++    fn number(this, i32 value) {
++        if (value < 0) {
++            this.character(45);
++            value = -value;
++        }
++        if (value >= 10) {
++            this.number(value / 10);
++        }
++        this.character(48 + value % 10);
++    }
++
++    fn integer_field(this, i32 value) {
++        this.character(32);
++        this.number(value);
++    }
++
++    fn view(this, std::string_view value) {
++        for (usize index = 0; index < value.size(); ++index) {
++            this.character((i32)(u08)value.data()[index]);
++        }
++    }
++
++    fn name_field(this, source_file& source, i32 name) {
++        this.character(32);
++        if (name == 0) {
++            this.text("-");
++        } else {
++            this.view(source.identifiers.find(name));
++        }
++    }
++
++    fn end_line(this) {
++        this.character(10);
++    }
++
++    fn attribute_value(this, source_file& source, ir_attribute& attribute) {
++        if (attribute.value_count == 0) {
++            this.text("-");
++            return;
++        }
++        token& first = source.tokens[attribute.value_first];
++        token& last = source.tokens[attribute.value_first + attribute.value_count - 1];
++        usize end = last.span.offset + last.span.length;
++        for (usize index = first.span.offset; index < end; ++index) {
++            i32 byte = (i32)(u08)source.contents.data()[index];
++            this.character(hex_digit(byte / 16));
++            this.character(hex_digit(byte % 16));
++        }
++    }
++}
++
++fn hex_digit(i32 value) -> i32 {
++    if (value < 10) {
++        return 48 + value;
++    }
++    return 87 + value;
++}
++
++fn write_types(artifact_writer& writer, source_file& source, ir_module& ir) {
++    for (i32 index = 0; index < ir.types.size(); ++index) {
++        ir_type& entry = ir.types[index];
++        writer.text("type");
++        writer.integer_field(index);
++        writer.integer_field((i32)entry.kind);
++        writer.integer_field(entry.element);
++        writer.integer_field(entry.width);
++        writer.name_field(source, entry.name);
++        writer.integer_field(entry.base);
++        writer.integer_field(entry.first_field);
++        writer.integer_field(entry.field_count);
++        writer.end_line();
++    }
++    for (i32 index = 0; index < ir.fields.size(); ++index) {
++        ir_field& entry = ir.fields[index];
++        writer.text("field");
++        writer.integer_field(index);
++        writer.name_field(source, entry.name);
++        writer.integer_field(entry.type);
++        if (entry.position) {
++            writer.integer_field(1);
++        } else {
++            writer.integer_field(0);
++        }
++        writer.end_line();
++    }
++}
++
++fn write_uniforms(artifact_writer& writer, source_file& source, ir_module& ir) {
++    for (i32 index = 0; index < ir.uniforms.size(); ++index) {
++        ir_uniform& entry = ir.uniforms[index];
++        writer.text("uniform");
++        writer.integer_field(index);
++        writer.name_field(source, entry.name);
++        writer.integer_field(entry.type);
++        writer.integer_field(entry.set);
++        writer.integer_field(entry.binding);
++        writer.end_line();
++    }
++}
++
++fn write_interfaces(artifact_writer& writer, ir_module& ir) {
++    for (i32 index = 0; index < ir.interfaces.size(); ++index) {
++        ir_interface& entry = ir.interfaces[index];
++        writer.text("interface");
++        writer.integer_field(entry.function);
++        writer.integer_field((i32)entry.direction);
++        writer.integer_field(entry.member);
++        writer.integer_field(entry.type);
++        writer.integer_field(entry.location);
++        writer.integer_field(entry.span);
++        writer.end_line();
++    }
++}
++
++fn write_functions(artifact_writer& writer, source_file& source, ir_module& ir) {
++    for (i32 index = 0; index < ir.functions.size(); ++index) {
++        ir_function& entry = ir.functions[index];
++        writer.text("function");
++        writer.integer_field(index);
++        writer.name_field(source, entry.name);
++        writer.integer_field((i32)entry.stage);
++        writer.integer_field(entry.result);
++        writer.integer_field(entry.first_local);
++        writer.integer_field(entry.parameter_count);
++        writer.integer_field(entry.local_count);
++        writer.integer_field(entry.first_instruction);
++        writer.integer_field(entry.instruction_count);
++        writer.end_line();
++    }
++    for (i32 index = 0; index < ir.locals.size(); ++index) {
++        ir_local& entry = ir.locals[index];
++        writer.text("local");
++        writer.integer_field(index);
++        writer.name_field(source, entry.name);
++        writer.integer_field(entry.type);
++        if (entry.parameter) {
++            writer.integer_field(1);
++        } else {
++            writer.integer_field(0);
++        }
++        writer.end_line();
++    }
++}
++
++fn write_attributes(artifact_writer& writer, source_file& source, ir_module& ir) {
++    for (i32 index = 0; index < ir.attributes.size(); ++index) {
++        ir_attribute& entry = ir.attributes[index];
++        writer.text("attribute");
++        writer.integer_field((i32)entry.owner_kind);
++        writer.integer_field(entry.owner);
++        writer.name_field(source, entry.key);
++        writer.character(32);
++        writer.attribute_value(source, entry);
++        writer.end_line();
++    }
++}
++
++fn write_instructions(artifact_writer& writer, source_file& source, ir_module& ir) {
++    for (i32 index = 0; index < ir.instructions.size(); ++index) {
++        ir_instruction& entry = ir.instructions[index];
++        writer.text("inst");
++        writer.integer_field(index);
++        writer.integer_field((i32)entry.operation);
++        writer.integer_field(entry.type);
++        if (entry.operation == opcode::literal) {
++            writer.character(32);
++            writer.view(source.spelling(entry.a));
++        } else {
++            writer.integer_field(entry.a);
++        }
++        writer.integer_field(entry.b);
++        writer.integer_field(entry.c);
++        writer.integer_field(entry.d);
++        writer.end_line();
++    }
++}
++
++export fn write_ir(source_file& source, ir_module& ir, mut void* stream) -> bool {
++    artifact_writer writer(stream);
++    writer.text("RTSL-IR 1\n");
++    write_types(writer, source, ir);
++    write_uniforms(writer, source, ir);
++    write_functions(writer, source, ir);
++    write_interfaces(writer, ir);
++    write_attributes(writer, source, ir);
++    write_instructions(writer, source, ir);
++    writer.text("end\n");
++    return artifact_error(stream) == 0;
++}
+diff --git a/src/lexer.cb b/src/lexer.cb
+deleted file mode 100644
+index 0a342c0..0000000
+--- a/src/lexer.cb
++++ /dev/null
+@@ -1,175 +0,0 @@
+-export extern "C" fn fgetc(void* stream) -> i32;
+-export extern "C" fn ferror(void* stream) -> i32;
+-extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
+-extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
+-
+-extern "C" fn putchar(i32 character) -> discard i32;
+-
+-export fn write_char(i32 character, mut void* stream) {
+-    if (stream == nullptr) { putchar(character); }
+-    else { fputc(character, stream); }
+-}
+-export fn write_text(char* value, mut void* stream) {
+-    if (stream != nullptr) { fputs(value, stream); return; }
+-    i32 i = 0;
+-    while (value[i] != char()) { putchar((i32)value[i]); ++i; }
+-}
+-
+-export class Token {
+-    i32 start;
+-    i32 size;
+-    i32 line;
+-    i32 column;
+-    i32 kind; // 0 EOF, 1 identifier, 2 integer, 3 floating, 4 punctuation, 5 string
+-}
+-
+-export class Source {
+-    i32 bytes[16384];
+-    Token tokens[4096];
+-    i32 size;
+-    i32 count;
+-    i32 cursor;
+-    i32 line;
+-    i32 column;
+-    bool failed;
+-}
+-
+-export fn write_number(mut void* out, i32 number) {
+-    if (number < 0) {
+-        write_char(45, out);
+-        number = -number; // callers supply only small IDs and counts
+-    }
+-    if (number >= 10) { write_number(out, number / 10); }
+-    write_char(48 + number % 10, out);
+-}
+-
+-export fn write_token(Source& source, i32 id, mut void* out) {
+-    if (id < 0) { write_text("-", out); return; }
+-    Token token = source.tokens[id];
+-    for (i32 i = 0; i < token.size; ++i) {
+-        write_char(source.bytes[token.start + i], out);
+-    }
+-}
+-
+-export fn token_is(Source& source, i32 id, char* spelling) -> bool {
+-    if (id < 0 || id >= source.count) { return false; }
+-    Token t = source.tokens[id];
+-    for (i32 i = 0; i < t.size; ++i) {
+-        if (spelling[i] == char() || source.bytes[t.start + i] != (i32)spelling[i]) {
+-            return false;
+-        }
+-    }
+-    return spelling[t.size] == char();
+-}
+-
+-export fn same_token(Source& source, i32 left, i32 right) -> bool {
+-    if (left < 0 || right < 0) { return false; }
+-    Token a = source.tokens[left];
+-    Token b = source.tokens[right];
+-    if (a.size != b.size) { return false; }
+-    for (i32 i = 0; i < a.size; ++i) {
+-        if (source.bytes[a.start + i] != source.bytes[b.start + i]) { return false; }
+-    }
+-    return true;
+-}
+-
+-export fn digit(i32 c) -> bool { return c >= 48 && c <= 57; }
+-fn letter(i32 c) -> bool {
+-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+-}
+-fn at(Source& s, i32 offset) -> i32 {
+-    if (s.cursor + offset >= s.size) { return -1; }
+-    return s.bytes[s.cursor + offset];
+-}
+-fn advance(mut Source& s) {
+-    if (at(s, 0) == 10) { ++s.line; s.column = 1; }
+-    else { ++s.column; }
+-    ++s.cursor;
+-}
+-
+-export fn read_source(mut Source& s, mut void* input) -> bool {
+-    i32 c = fgetc(input);
+-    while (c >= 0) {
+-        if (s.size == 16384) { return false; }
+-        s.bytes[s.size] = c;
+-        ++s.size;
+-        c = fgetc(input);
+-    }
+-    return ferror(input) == 0;
+-}
+-
+-export fn lex(mut Source& s, mut void* diagnostic) -> bool {
+-    s.line = 1;
+-    s.column = 1;
+-    while (s.cursor < s.size) {
+-        i32 c = at(s, 0);
+-        if (c == 32 || c == 9 || c == 10 || c == 13) { advance(@s); continue; }
+-        if (c == 47 && at(s, 1) == 47) {
+-            while (at(s, 0) != -1 && at(s, 0) != 10) { advance(@s); }
+-            continue;
+-        }
+-        if (c == 47 && at(s, 1) == 42) {
+-            advance(@s); advance(@s);
+-            while (at(s, 0) != -1 && !(at(s, 0) == 42 && at(s, 1) == 47)) {
+-                advance(@s);
+-            }
+-            if (at(s, 0) == -1) { write_text("unterminated comment\n", diagnostic); return false; }
+-            advance(@s); advance(@s);
+-            continue;
+-        }
+-        if (s.count == 4095) { write_text("token limit exceeded\n", diagnostic); return false; }
+-        Token t;
+-        t.start = s.cursor;
+-        t.line = s.line;
+-        t.column = s.column;
+-        if (letter(c)) {
+-            t.kind = 1;
+-            while (letter(at(s, 0)) || digit(at(s, 0))) { advance(@s); }
+-        } else if (digit(c)) {
+-            t.kind = 2;
+-            while (digit(at(s, 0))) { advance(@s); }
+-            if (at(s, 0) == 46) {
+-                t.kind = 3;
+-                advance(@s);
+-                while (digit(at(s, 0))) { advance(@s); }
+-            }
+-            if (at(s, 0) == 101 || at(s, 0) == 69) {
+-                t.kind = 3;
+-                advance(@s);
+-                if (at(s, 0) == 43 || at(s, 0) == 45) { advance(@s); }
+-                if (!digit(at(s, 0))) { write_text("invalid exponent\n", diagnostic); return false; }
+-                while (digit(at(s, 0))) { advance(@s); }
+-            }
+-            if (letter(at(s, 0))) { write_text("unsupported numeric suffix\n", diagnostic); return false; }
+-        } else if (c == 34) {
+-            t.kind = 5;
+-            advance(@s);
+-            while (at(s, 0) != 34 && at(s, 0) != -1 && at(s, 0) != 10) {
+-                if (at(s, 0) == 92) {
+-                    advance(@s);
+-                    if (at(s, 0) == -1 || at(s, 0) == 10) { break; }
+-                }
+-                advance(@s);
+-            }
+-            if (at(s, 0) != 34) { write_text("unterminated string\n", diagnostic); return false; }
+-            advance(@s);
+-        } else {
+-            t.kind = 4;
+-            advance(@s);
+-            i32 n = at(s, 0);
+-            if ((c == 45 && n == 62) || ((c == 61 || c == 33 || c == 60 || c == 62) && n == 61)
+-                || (c == 38 && n == 38) || (c == 124 && n == 124)) {
+-                advance(@s);
+-            }
+-        }
+-        t.size = s.cursor - t.start;
+-        s.tokens[s.count] = t;
+-        ++s.count;
+-    }
+-    s.tokens[s.count].start = s.size;
+-    s.tokens[s.count].line = s.line;
+-    s.tokens[s.count].column = s.column;
+-    ++s.count;
+-    s.cursor = 0;
+-    return true;
+-}
+diff --git a/src/main.cb b/src/main.cb
+index 274ca88..2d31af0 100644
+--- a/src/main.cb
++++ b/src/main.cb
+@@ -1,30 +1,24 @@
++include "driver/command_line.cb";
++include "driver/compilation_session.cb";
+ include <clib>;
+-import <clib>;
+ 
+-include "lexer.cb";
+-include "ir.cb";
+-include "compiler.cb";
+-import "lexer.cb";
+-import "ir.cb";
+-import "compiler.cb";
++import "driver/command_line.cb";
++import "driver/compilation_session.cb";
++import <clib>;
+ 
+ fn main(i32 argc, char** argv) -> i32 {
+-    if (argc != 4 || argv[2][0] != "-" || argv[2][1] != "-" || argv[2][2] != char()) {
+-        clib::puts("usage: rtslc input.rtsl -o output.rtslir");
+-        return 2;
++    command_line options = parse_command_line(argc, argv);
++    switch (options.status) {
++        case command_line_status::help: {
++            print_usage();
++            return 0;
++        }
++        case command_line_status::invalid: {
++            clib::puts(options.error);
++            print_usage();
++            return 2;
++        }
++        case command_line_status::valid: return compile(options);
+     }
+-    Compiler compiler;
+-    mut void* input = clib::fopen(argv[1], "rb");
+-    if (input == nullptr) { clib::puts("cannot open input"); return 1; }
+-    bool loaded = read_source(@compiler.source, input);
+-    clib::fclose(input);
+-    if (!loaded) { clib::puts("cannot read input or source limit exceeded"); return 1; }
+-    if (!lex(@compiler.source, nullptr) || !compile(@compiler)) { return 1; }
+-    if (!verify_ir(compiler.ir)) { clib::puts("internal error: invalid RTSL IR"); return 1; }
+-    mut void* output = clib::fopen(argv[3], "wb");
+-    if (output == nullptr) { clib::puts("cannot open output"); return 1; }
+-    bool written = write_ir(compiler.source, compiler.ir, output);
+-    i32 closed = clib::fclose(output);
+-    if (!written || closed != 0) { clib::puts("cannot write output"); return 1; }
+-    return 0;
++    return 2;
+ }
+diff --git a/tests/run.py b/tests/run.py
+index 5c4d6fd..1e6f86d 100644
+--- a/tests/run.py
++++ b/tests/run.py
+@@ -43,6 +43,32 @@ with tempfile.TemporaryDirectory() as path:
+         if r[0] == "attribute" and r[3] == "label":
+             assert bytes.fromhex(r[4]) == b'"input record"'
+     out.unlink()
++    large = path / "large.rtsl"
++    large.write_text("// " + "x" * 100_000 + "\n" + (fixtures / "triangle.rtsl").read_text())
++    run(large, out)
++    assert first == out.read_bytes(), "source size or spelling changed IR"
++    out.unlink()
++
++    for args in [
++        ["--help"],
++        ["-h"],
++        ["--output", str(out), str(fixtures / "triangle.rtsl")],
++    ]:
++        result = subprocess.run([str(exe), *args], capture_output=True, timeout=15)
++        assert result.returncode == 0, result.stdout + result.stderr
++    assert out.exists()
++    out.unlink()
++    for args in [
++        [],
++        ["--unknown"],
++        [str(fixtures / "triangle.rtsl"), "-o"],
++        [str(fixtures / "triangle.rtsl"), "-o", str(out), "-o", str(out)],
++        [str(fixtures / "triangle.rtsl"), "-o", str(fixtures / "triangle.rtsl")],
++    ]:
++        result = subprocess.run([str(exe), *args], capture_output=True, timeout=15)
++        assert result.returncode == 2, result.stdout + result.stderr
++        assert not out.exists()
++
+     invalid = [
+         "fn broken() -> f32 { return 1; }",
+         "fn broken() -> f32 { f32 x; }",

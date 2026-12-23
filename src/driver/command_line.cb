@@ -1,0 +1,87 @@
+include <std>;
+include <clib>;
+
+import <std::string_view>;
+import <clib>;
+
+export enum class command_line_status : u08 {
+    valid,
+    help,
+    invalid
+}
+
+export class command_line {
+    char* input;
+    char* output;
+    char* error;
+    command_line_status status;
+}
+
+export fn parse_command_line(i32 argc, char** argv) -> command_line {
+    command_line result;
+    std::string_view short_output("-o");
+    std::string_view long_output("--output");
+    std::string_view short_help("-h");
+    std::string_view long_help("--help");
+    std::string_view end_options("--");
+    std::string_view option_prefix("-");
+    bool options = true;
+
+    for (i32 index = 1; index < argc; ++index) {
+        std::string_view argument(argv[index]);
+        if (options && argument.equals(end_options)) {
+            options = false;
+            continue;
+        }
+        if (options && (argument.equals(short_help) || argument.equals(long_help))) {
+            result.status = command_line_status::help;
+            return result;
+        }
+        if (options && (argument.equals(short_output) || argument.equals(long_output))) {
+            if (result.output != nullptr || index + 1 >= argc) {
+                result.status = command_line_status::invalid;
+                result.error = "missing or repeated output option";
+                return result;
+            }
+            std::string_view value(argv[index + 1]);
+            if (value.empty() || value.starts_with(option_prefix)) {
+                result.status = command_line_status::invalid;
+                result.error = "expected output file after output option";
+                return result;
+            }
+            ++index;
+            result.output = argv[index];
+            continue;
+        }
+        if (options && argument.starts_with(option_prefix)) {
+            result.status = command_line_status::invalid;
+            result.error = "unknown option";
+            return result;
+        }
+        if (argument.empty() || result.input != nullptr) {
+            result.status = command_line_status::invalid;
+            result.error = "expected exactly one input file";
+            return result;
+        }
+        result.input = argv[index];
+    }
+
+    if (result.input == nullptr || result.output == nullptr) {
+        result.status = command_line_status::invalid;
+        result.error = "an input and output file are required";
+        return result;
+    }
+    std::string_view input(result.input);
+    std::string_view output(result.output);
+    if (input.equals(output)) {
+        result.status = command_line_status::invalid;
+        result.error = "input and output must be different files";
+    }
+    return result;
+}
+
+export fn print_usage() {
+    clib::puts("Usage: rtslc [options] input.rtsl");
+    clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
+    clib::puts("  -h, --help           Show this help.");
+}

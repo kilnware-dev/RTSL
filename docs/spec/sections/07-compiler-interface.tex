@@ -1,0 +1,37 @@
+\section{Compiler Interface}
+\subsection{Semantic Interface Production}
+\provision
+The RTSL compiler shall produce a CBI semantic interface consumable directly by Crucible. The interface exposes shader declarations, including types and intrinsic declarations, and compiler-generated metadata. The shader artifact and its semantic interface shall describe the same compilation result.
+\provision
+A Cinnabar source unit may consume the interface using the following forms:
+\begin{cbcode}
+include "foo.rtsl";
+import "foo.rtsl" as foo;
+\end{cbcode}
+\provision
+The include form exposes declarations according to Cinnabar inclusion semantics. The import form permits qualified access through the specified alias.
+\subsection{Synthetic Declarations}
+\provision
+A CBI may expose declarations that do not occur in the source unit. Such declarations may include compile-time constants representing assigned interface numbers.
+\provision
+For a vertex input member, the assigned location is exposed as a type-qualified compile-time value bearing the member name. Instance member access continues to designate the ordinary object member. The synthetic value does not introduce instance storage.
+\begin{example}
+Given the shader input declaration:
+\begin{cbcode}
+struct Point {
+    vec3 position;
+    vec3 color;
+};
+\end{cbcode}
+A Cinnabar consumer may use:
+\begin{cbcode}
+import "foo.rtsl" as foo;
+foo::Point point;
+u32 location = foo::Point::position;
+point.position = vec3(0.0, 1.0, 0.0);
+\end{cbcode}
+The qualified name denotes the assigned location, not the instance member value. The precise integer type of the generated constant remains open.
+\end{example}
+\begin{openitem}
+The CBI encoding, synthetic declaration collision rules, multiple uses of an interface type, resource metadata naming, host type layout and build dependency resolution remain to be specified.
+\end{openitem}

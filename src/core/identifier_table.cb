@@ -1,0 +1,46 @@
+include "typed_pool.cb";
+include "trie.cb";
+include <std>;
+include <clib>;
+
+import "trie.cb";
+import "typed_pool.cb";
+import <std::string>;
+import <std::string_view>;
+import <std::error>;
+import <clib>;
+
+export class identifier_table {
+  public:
+    fn identifier_table(mut this) {
+        @this.strings.append();
+    }
+
+    fn intern(mut this, std::string_view spelling) -> i32 {
+        trie_match<i32> existing = this.symbols.lookup(spelling);
+        if (existing.matched) {
+            return existing.value;
+        }
+        i32 id = @this.strings.append();
+        mut std::string& owned = this.strings[id];
+        @owned.assign(spelling.data(), spelling.size()) ?? {
+            case void: {}
+            default: {
+                clib::abort();
+            }
+        };
+        @this.symbols.insert(spelling, id);
+        return id;
+    }
+
+    fn find(this, i32 id) -> std::string_view {
+        if (id <= 0 || id >= this.strings.size()) {
+            return std::string_view();
+        }
+        return std::string_view(this.strings[id]);
+    }
+
+  private:
+    typed_pool<std::string> strings;
+    trie<i32> symbols;
+}

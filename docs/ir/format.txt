@@ -1,0 +1,175 @@
+RTSL IR 1 -- initial implementation format
+
+This is a backend-independent, textual intermediate representation, not
+GLSL, SPIR-V, machine code, or a Cinnabar semantic interface. It is an
+implementation format for the first compiler milestone; the language
+specification does not freeze it.
+
+Build rtslc with the existing cinnabar.yaml project, then run:
+
+    rtslc input.rtsl -o output.rtslir
+
+The compiler reads one translation unit. The lexer interns identifiers and recognizes punctuators through a trie.
+The parser builds a retained syntax tree; the intermediate pass checks
+types and lowers that tree to IR. A structural verifier runs before
+serialization. No output file is opened on a source or verifier error.
+Usage errors return 2; compilation and I/O errors return 1. Diagnostics
+currently go to standard output. Existing output is not removed on error.
+
+Rows
+----
+
+ASCII, one row per line, whitespace separated. A file begins with
+"RTSL-IR 1" and ends with "end". IDs are zero-based, -1 means absent.
+Names are identifiers or "-" for anonymous types. The serialized file
+does not require the original source or an external string table.
+
+type ID KIND ELEMENT WIDTH NAME BASE FIRST_FIELD FIELD_COUNT
+    KIND: 0 void, 1 bool, 2 i32, 3 u32, 4 f32,
+          5 vector, 6 square matrix, 7 record.
+    ELEMENT and WIDTH describe native vectors and matrices.
+    Record fields are flattened in base-first order. BASE is the
+    declared base type, or -1. The distinguished Position record
+    is provided by the compiler in this milestone.
+
+field ID NAME TYPE POSITION
+    POSITION: 1 for the inherited distinguished Position member, 0 otherwise.
+
+uniform ID NAME TYPE SET BINDING
+    The current allocator uses logical set zero and sequential bindings
+    in declaration order. These are not OpenGL texture unit assignments.
+
+function ID NAME STAGE RESULT FIRST_LOCAL PARAMETER_COUNT LOCAL_COUNT FIRST_INST INST_COUNT
+    STAGE: 0 ordinary helper, 1 vertex, 2 fragment.
+    A function owns consecutive local and instruction ranges.
+    Parameters occupy the first PARAMETER_COUNT locals.
+
+local ID NAME TYPE PARAMETER
+    PARAMETER is 1 or 0. Local slots are per invocation.
+
+interface FUNCTION DIRECTION MEMBER TYPE LOCATION SPAN
+    DIRECTION is 0 for input, 1 for result.
+    MEMBER is a global field ID, or -1 for a non-record result.
+    Position has LOCATION -1 and SPAN 0. Ordinary scalar/vector locations
+    occupy one location; square matrices occupy WIDTH consecutive locations.
+    Location allocation starts at zero for each stage interface. The
+    initial linker requires identical vertex result and fragment input
+    record types, so their ordinary varying locations agree.
+
+attribute OWNER_KIND OWNER KEY VALUE
+    OWNER_KIND: 0 type, 1 field, 2 uniform, 3 function.
+    VALUE is lowercase hexadecimal of the exact source spelling of the
+    value (including quotes and any intervening whitespace), or "-" for
+    a present key without a value. An absent key has no row.
+    The initial frontend preserves occurrence order, including repeated
+    unknown keys. It accepts identifiers, quoted strings, and decimal
+    integer/floating values, optionally signed for numeric values.
+    Only a function's stage attribute is interpreted. There is no schema.
+    Compile-time introspection and CBI retention are future work.
+
+inst ID OPCODE TYPE A B C D
+    ID also identifies the result of an instruction producing a value or
+    an address. TYPE denotes the result type, or the pointee type for
+    address instructions. Non-result instructions have TYPE 0.
+    Value operands refer to earlier instructions within the same function.
+    Unused operands are -1. Branch targets are instruction IDs within
+    the current function. Each invocation starts at FIRST_INST; execution
+    falls through to the next instruction unless control transfers.
+    A backend can recover basic blocks from branch targets and terminators.
+
+Opcode / operands
+-----------------
+
+ 1 literal       A: decimal or boolean source spelling
+ 2 zero          recursively default/zero-initialize TYPE
+ 3 local_address A: local ID
+ 4 member_address A: parent address, B: zero-based flattened record member
+                     or vector component index
+ 5 uniform_value A: uniform ID (read-only value)
+ 6 load          A: address
+ 7 store         A: address, B: value
+ 8 extract       A: value, B: flattened record member or vector component
+ 9 construct     A-D: vector component values, or vectors of same element
+                     type; a single scalar splats
+10 convert       A: scalar value, explicit conversion to TYPE
+11 negate        A: numeric value
+12 logical_not   A: boolean value
+13 add           A, B
+14 subtract      A, B
+15 multiply      A, B
+16 divide        A, B
+17 equal         A, B
+18 not_equal     A, B
+19 less          A, B
+20 less_equal    A, B
+21 greater       A, B
+22 greater_equal A, B
+23 branch        A: target
+24 branch_false  A: boolean value, B: target; true falls through
+25 ret           A: return value, or -1 for void
+26 call          A: earlier helper function ID, B-D: arguments
+27 dot           A, B: matching f32 vectors
+28 maximum       A, B: matching numeric scalars/vectors
+
+Arithmetic is typed. The frontend allows same-type numeric scalar or
+vector arithmetic, vector/scalar multiplication and division, scalar/vector
+multiplication, and mat4 * vec4. Comparisons are scalar; no implicit
+numeric conversions are implemented. Scalar/float exponent spellings
+are retained; complete target literal range and rounding validation
+are not implemented yet.
+
+Initial subset and limits
+-------------------------
+
+- bool, i32, u32, f32, vec<2..4, T>, vec2/3/4 with optional component type,
+  mat4, flat records and one previously declared nonvirtual record base.
+- Mutable function parameters and locals, zero initialization, assignment
+  and single-component member access. Local declarations only in the
+  outer function block. Uniforms are read-only.
+- Ordinary helpers declared before use, no recursion; helper calls take
+  at most three arguments and have a non-void result. dot and max are
+  currently recognized operations, not yet standard-library declarations.
+- if/else and while with braced bodies, return and definite-return checks.
+- One vertex entry and one fragment entry per translation unit, allowed
+  individually. Each accepts one record; vertex returns a Position-derived
+  record and fragment returns vec4. No geometry emission yet.
+- No user-defined constructors/methods, templates beyond native vector
+  syntax, full Cinnabar declaration syntax, imports, texture/sampler
+  resources, interpolation, CBI, or backend transpilation in this milestone.
+  This is not a complete implementation of the language specification.
+- Source text uses std::string and count-based views. Tokens, syntax nodes
+  and IR records use growing typed arenas with stable references, bounded
+  by memory and the signed 32-bit artifact ID representation rather than
+  fixed source/table capacities. Recursive syntax and lowering depth are
+  limited to 128 levels. The v1 instruction operand schema is unchanged.
+  Allocation failure in an internal arena is fatal; source read failure
+  is reported through the driver.
+
+Tests
+-----
+
+    python tests/run.py path/to/rtslc
+
+This exercises deterministic serialization, interface allocation,
+attribute retention, matrix/vector lowering, helpers, control flow, and
+rejection of malformed or ill-typed source. The fixture adapts the Rutile
+triangle shader to the subset (explicit member assignments rather than
+a user-defined constructor).
+
+Implementation organization
+---------------------------
+
+core                arena allocation, typed pools, identifier interning,
+                    symbol maps, trie, source spans and diagnostics
+frontend            source files and tokens
+frontend/lexer      lexical scanning and recognition tables
+frontend/parser     retained syntax construction, split by grammar category
+frontend/ast        syntax nodes and native type-name registry
+intermediate        symbol/type resolution, declaration and expression
+                    lowering, statement lowering, interface allocation
+ir                  typed records, artifact writer and structural verifier
+driver              command-line parsing and compilation session
+
+No forwards are used for Cinnabar functions defined in the project;
+source registration and ordinary imports handle circular dependencies.
+The shader language subset and external artifact format remain unchanged.

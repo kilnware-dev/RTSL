@@ -1,0 +1,78 @@
+include "../ast/native_types.cb";
+include "../ast/syntax.cb";
+include "../token.cb";
+include "../source.cb";
+include "parser.cb";
+
+import "parser.cb";
+import "../source.cb";
+import "../token.cb";
+import "../ast/syntax.cb";
+import "../ast/native_types.cb";
+
+fn is_primitive(token_kind kind) -> bool {
+    switch (kind) {
+        case token_kind::kw_void:
+        case token_kind::kw_bool:
+        case token_kind::kw_i32:
+        case token_kind::kw_u32:
+        case token_kind::kw_f32: return true;
+        default: return false;
+    }
+}
+
+export fn is_type_start(parser& state, source_file& source) -> bool {
+    token current = source.tokens[state.cursor];
+    if (is_primitive(current.kind)) {
+        return true;
+    }
+    if (current.kind != token_kind::identifier) {
+        return false;
+    }
+    native_type_kind kind = state.natives.lookup(current.symbol);
+    return kind != native_type_kind::none || ahead(state, source, 1) == token_kind::identifier;
+}
+
+export fn parse_type(mut parser& state, source_file& source) -> i32 {
+    if (!enter(@state, source)) {
+        return 0;
+    }
+    i32 result = parse_type_atom(@state, source);
+    --state.depth;
+    return result;
+}
+
+fn parse_type_atom(mut parser& state, source_file& source) -> i32 {
+    i32 start = state.cursor;
+    token current = source.tokens[start];
+    if (!is_primitive(current.kind) && current.kind != token_kind::identifier) {
+        fail(@state, source, "expected type");
+        return 0;
+    }
+    ++state.cursor;
+    i32 node = @state.tree.add(syntax_kind::type_name, start);
+    state.tree.nodes[node].name = current.symbol;
+    native_type_kind kind = state.natives.lookup(current.symbol);
+    if (!take(@state, source, token_kind::punc_lchevron)) {
+        return node;
+    }
+
+    if (kind == native_type_kind::vector) {
+        i32 width = state.cursor;
+        expect(@state, source, token_kind::integer, "expected vector width");
+        if (!state.diagnostics.failed()) {
+            state.tree.nodes[node].value_first = width;
+            state.tree.nodes[node].value_count = 1;
+            if (take(@state, source, token_kind::punc_comma)) {
+                state.tree.nodes[node].second = parse_type(@state, source);
+            }
+        }
+    } else if (kind == native_type_kind::fixed_vector) {
+        state.tree.nodes[node].second = parse_type(@state, source);
+    } else {
+        fail(@state, source, "unsupported type arguments");
+    }
+
+    expect(@state, source, token_kind::punc_rchevron, "expected closing type argument bracket");
+    return node;
+}

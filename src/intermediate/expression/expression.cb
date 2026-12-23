@@ -1,0 +1,167 @@
+include "../../ir/module.cb";
+include "../../frontend/token.cb";
+include "../../frontend/ast/syntax.cb";
+include "../context.cb";
+include "../type.cb";
+include "binary.cb";
+include "call.cb";
+include <std>;
+
+import "../context.cb";
+import "../type.cb";
+import "binary.cb";
+import "call.cb";
+import "../../frontend/ast/syntax.cb";
+import "../../frontend/token.cb";
+import "../../ir/module.cb";
+import <std::string_view>;
+
+fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value {
+    token& literal = context.source.tokens[token_index];
+    i32 type = context.primitives.boolean;
+    switch (literal.kind) {
+        case token_kind::floating: {
+            type = context.primitives.floating;
+            break;
+        }
+        case token_kind::integer: {
+            type = context.primitives.signed_integer;
+            std::string_view spelling = context.source.spelling(token_index);
+            i32 magnitude = 0;
+            for (usize index = 0; index < spelling.size(); ++index) {
+                i32 digit = (i32)(u08)spelling.data()[index] - 48;
+                if (magnitude > (i32::max - digit) / 10) {
+                    diagnose(@context, "integer literal out of range");
+                    return typed_value();
+                }
+                magnitude = magnitude * 10 + digit;
+            }
+            break;
+        }
+        default: break;
+    }
+    i32 value = append_instruction(@context, opcode::literal, type, token_index, -1, -1, -1);
+    return typed_value(type, value, false);
+}
+
+fn lower_reference(mut lowering_context& context, i32 symbol) -> typed_value {
+    if (context.locals.contains(symbol)) {
+        i32 id = context.locals[symbol];
+        ir_function& function = context.ir.functions[context.current_function];
+        if (id >= function.first_local) {
+            i32 type = context.ir.locals[id].type;
+            i32 value = append_instruction(@context, opcode::local_address, type, id, -1, -1, -1);
+            return typed_value(type, value, true);
+        }
+    }
+    if (context.uniforms.contains(symbol)) {
+        i32 id = context.uniforms[symbol];
+        i32 type = context.ir.uniforms[id].type;
+        i32 value = append_instruction(@context, opcode::uniform_value, type, id, -1, -1, -1);
+        return typed_value(type, value, false);
+    }
+    diagnose(@context, "unknown value");
+    return typed_value();
+}
+
+fn vector_component(lowering_context& context, i32 symbol) -> i32 {
+    if (context.vector_components.contains(symbol)) {
+        return context.vector_components[symbol];
+    }
+    return -1;
+}
+
+fn lower_member(mut lowering_context& context, typed_value base, i32 name) -> typed_value {
+    if (context.diagnostics.failed() || base.type < 0) {
+        return typed_value();
+    }
+    ir_type& type = context.ir.types[base.type];
+    i32 index = -1;
+    i32 result = -1;
+    if (type.kind == type_kind::record) {
+        for (i32 member = 0; member < type.field_count; ++member) {
+            ir_field& field = context.ir.fields[type.first_field + member];
+            if (field.name == name) {
+                index = member;
+                result = field.type;
+                break;
+            }
+        }
+    } else if (type.kind == type_kind::vector) {
+        index = vector_component(context, name);
+        if (index >= type.width) {
+            index = -1;
+        }
+        result = type.element;
+    }
+    if (index < 0) {
+        diagnose(@context, "unknown member or unsupported swizzle");
+        return typed_value();
+    }
+    opcode operation = opcode::extract;
+    if (base.address) {
+        operation = opcode::member_address;
+    }
+    i32 value = append_instruction(@context, operation, result, base.value, index, -1, -1);
+    return typed_value(result, value, base.address);
+}
+
+fn lower_prefix(mut lowering_context& context, token_kind operation, typed_value operand) -> typed_value {
+    if (context.diagnostics.failed()) {
+        return typed_value();
+    }
+    if (operation == token_kind::punc_minus && is_numeric(context, operand.type)) {
+        i32 value = append_instruction(@context, opcode::negate, operand.type, operand.value, -1, -1, -1);
+        return typed_value(operand.type, value, false);
+    }
+    if (operation == token_kind::punc_exclamation && operand.type == context.primitives.boolean) {
+        i32 value = append_instruction(@context, opcode::logical_not, operand.type, operand.value, -1, -1, -1);
+        return typed_value(operand.type, value, false);
+    }
+    diagnose(@context, "invalid unary operand");
+    return typed_value();
+}
+
+export fn lower_expression(mut lowering_context& context, i32 node) -> typed_value {
+    if (context.diagnostics.failed() || node == 0) {
+        return typed_value();
+    }
+    context.current_node = node;
+    if (context.expression_depth >= 128) {
+        diagnose(@context, "expression nesting limit exceeded");
+        return typed_value();
+    }
+    ++context.expression_depth;
+    typed_value result = lower_expression_node(@context, node);
+    --context.expression_depth;
+    return result;
+}
+
+fn lower_expression_node(mut lowering_context& context, i32 node) -> typed_value {
+    syntax_node& syntax = context.syntax.nodes[node];
+    switch (syntax.kind) {
+        case syntax_kind::literal: return lower_literal(@context, syntax.token_index);
+        case syntax_kind::reference: return lower_reference(@context, syntax.name);
+        case syntax_kind::call: return lower_call(@context, node);
+        case syntax_kind::member: {
+            typed_value base = lower_expression(@context, syntax.first);
+            context.current_node = node;
+            return lower_member(@context, base, syntax.name);
+        }
+        case syntax_kind::prefix: {
+            typed_value operand = load_value(@context, lower_expression(@context, syntax.first));
+            context.current_node = node;
+            return lower_prefix(@context, syntax.operation, operand);
+        }
+        case syntax_kind::binary: {
+            typed_value left = load_value(@context, lower_expression(@context, syntax.first));
+            typed_value right = load_value(@context, lower_expression(@context, syntax.second));
+            context.current_node = node;
+            return lower_binary(@context, syntax.operation, left, right);
+        }
+        default: {
+            diagnose(@context, "invalid expression node");
+            return typed_value();
+        }
+    }
+}

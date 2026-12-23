@@ -1,0 +1,100 @@
+include "../frontend/token.cb";
+include "../frontend/ast/syntax.cb";
+include "../frontend/ast/native_types.cb";
+include "../frontend/source.cb";
+include "../core/symbol_map.cb";
+include "../core/diagnostic.cb";
+include "../ir/module.cb";
+
+import "../frontend/ast/syntax.cb";
+import "../frontend/ast/native_types.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../core/symbol_map.cb";
+import "../core/diagnostic.cb";
+import "../ir/module.cb";
+
+export class typed_value {
+    i32 type;
+    i32 value;
+    bool address;
+
+    fn typed_value(mut this) : this.type = -1, this.value = -1 {}
+
+    fn typed_value(mut this, i32 type, i32 value, bool address)
+        : this.type = type, this.value = value, this.address = address {}
+}
+
+export class primitive_ids {
+    i32 void_type;
+    i32 boolean;
+    i32 signed_integer;
+    i32 unsigned_integer;
+    i32 floating;
+}
+
+export class reserved_symbols {
+    i32 stage;
+    i32 vertex;
+    i32 fragment;
+    i32 position;
+    i32 position_type;
+    i32 dot;
+    i32 maximum;
+}
+
+export class lowering_context {
+    source_file& source;
+    syntax_tree& syntax;
+    native_types& natives;
+    ir_module ir;
+    diagnostic_queue diagnostics;
+
+    primitive_ids primitives;
+    reserved_symbols symbols;
+    symbol_map<i32> types;
+    symbol_map<i32> uniforms;
+    symbol_map<i32> functions;
+    symbol_map<i32> locals;
+    symbol_map<i32> vector_components;
+    i32 current_function;
+    i32 current_node;
+    usize expression_depth;
+    i32 vertex;
+    i32 fragment;
+
+    fn lowering_context(mut this, source_file& source, syntax_tree& syntax, native_types& natives)
+        : this.source = source, this.syntax = syntax, this.natives = natives,
+          this.current_function = -1, this.vertex = -1, this.fragment = -1 {}
+}
+
+export fn diagnose(mut lowering_context& context, char* message) {
+    if (!context.diagnostics.failed()) {
+        syntax_node& node = context.syntax.nodes[context.current_node];
+        @context.diagnostics.error(context.source.tokens[node.token_index].span, message);
+    }
+}
+
+export fn append_instruction(mut lowering_context& context, opcode operation,
+                             i32 type, i32 a, i32 b, i32 extra, i32 d) -> discard i32 {
+    if (context.diagnostics.failed()) {
+        return -1;
+    }
+    i32 id = @context.ir.instructions.append();
+    mut ir_instruction& instruction = context.ir.instructions[id];
+    instruction.operation = operation;
+    instruction.type = type;
+    instruction.a = a;
+    instruction.b = b;
+    instruction.c = extra;
+    instruction.d = d;
+    return id;
+}
+
+export fn load_value(mut lowering_context& context, typed_value value) -> typed_value {
+    if (value.address) {
+        value.value = append_instruction(@context, opcode::load, value.type, value.value, -1, -1, -1);
+        value.address = false;
+    }
+    return value;
+}

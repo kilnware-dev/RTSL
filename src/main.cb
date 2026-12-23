@@ -1,10 +1,24 @@
-
-
+include "driver/command_line.cb";
+include "driver/compilation_session.cb";
 include <clib>;
+
+import "driver/command_line.cb";
+import "driver/compilation_session.cb";
 import <clib>;
 
 fn main(i32 argc, char** argv) -> i32 {
-	
-	clib::puts("hello world");
-	return 1;
+    command_line options = parse_command_line(argc, argv);
+    switch (options.status) {
+        case command_line_status::help: {
+            print_usage();
+            return 0;
+        }
+        case command_line_status::invalid: {
+            clib::puts(options.error);
+            print_usage();
+            return 2;
+        }
+        case command_line_status::valid: return compile(options);
+    }
+    return 2;
 }

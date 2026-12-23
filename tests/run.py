@@ -1,0 +1,92 @@
+"""Integration checks. Pass the built rtslc executable as the only argument."""
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+exe = pathlib.Path(sys.argv[1]).resolve()
+fixtures = pathlib.Path(__file__).parent / "fixtures"
+
+def run(source, output, success=True):
+    result = subprocess.run([str(exe), str(source), "-o", str(output)],
+                            capture_output=True, text=True, timeout=15)
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
+    if not success:
+        assert not output.exists(), "failed compilation created an artifact"
+        return []
+    rows = [line.split() for line in output.read_text().splitlines()]
+    assert rows[0] == ["RTSL-IR", "1"] and rows[-1] == ["end"]
+    return rows
+
+with tempfile.TemporaryDirectory() as path:
+    path = pathlib.Path(path)
+    out = path / "test.rtslir"
+    rows = run(fixtures / "triangle.rtsl", out)
+    assert [r[3] for r in rows if r[0] == "function"] == ["1", "2"]
+    assert ["uniform", "0", "scene", "7", "0", "0"] in rows
+    fields = {r[1]: r[2] for r in rows if r[0] == "field"}
+    vertex_inputs = [(fields[r[3]], int(r[5])) for r in rows
+                     if r[:3] == ["interface", "0", "0"]]
+    assert vertex_inputs == [("position", 0), ("color", 1), ("normal", 2)]
+    assert any(r[:3] == ["interface", "0", "1"] and fields[r[3]] == "position"
+               and r[5:] == ["-1", "0"] for r in rows)
+    first = out.read_bytes()
+    run(fixtures / "triangle.rtsl", out)
+    assert first == out.read_bytes(), "IR not deterministic"
+    rows = run(fixtures / "helpers.rtsl", out)
+    assert any(r[0] == "inst" and r[2] == "26" for r in rows), "missing helper call"
+    assert any(r[0] == "inst" and r[2] == "23" for r in rows), "missing loop branch"
+    assert ["attribute", "3", "0", "enabled", "-"] in rows
+    assert any(r[0] == "attribute" and r[1] == "1" and r[3] == "custom"
+               and bytes.fromhex(r[4]) == b"42" for r in rows)
+    for r in rows:
+        if r[0] == "attribute" and r[3] == "label":
+            assert bytes.fromhex(r[4]) == b'"input record"'
+    out.unlink()
+    large = path / "large.rtsl"
+    large.write_text("// " + "x" * 100_000 + "\n" + (fixtures / "triangle.rtsl").read_text())
+    run(large, out)
+    assert first == out.read_bytes(), "source size or spelling changed IR"
+    out.unlink()
+
+    for args in [
+        ["--help"],
+        ["-h"],
+        ["--output", str(out), str(fixtures / "triangle.rtsl")],
+    ]:
+        result = subprocess.run([str(exe), *args], capture_output=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert out.exists()
+    out.unlink()
+    for args in [
+        [],
+        ["--unknown"],
+        [str(fixtures / "triangle.rtsl"), "-o"],
+        [str(fixtures / "triangle.rtsl"), "-o", str(out), "-o", str(out)],
+        [str(fixtures / "triangle.rtsl"), "-o", str(fixtures / "triangle.rtsl")],
+    ]:
+        result = subprocess.run([str(exe), *args], capture_output=True, timeout=15)
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert not out.exists()
+
+    invalid = [
+        "fn broken() -> f32 { return 1; }",
+        "fn broken() -> f32 { f32 x; }",
+        "fn broken() -> f32 { return unknown; }",
+        "fn broken() -> vec3 { return vec3(1.0, 2.0); }",
+        "fn broken() -> f32 { f32 v; if (1) { v = 0.0; } return v; }",
+        "uniform f32 x; fn broken() -> f32 { x = 1.0; return x; }",
+        "#[stage : geometry] fn main() {}",
+        "struct A { vec3 x; vec4 x; }",
+        "/* unterminated",
+        "fn broken() -> f32 { return 1.0e; }",
+        "fn broken() -> f32 { return " + "(" * 100 + "1.0" + ")" * 100 + "; }",
+        "struct Base { vec3 color; }; struct V : Position { vec3 color; }; "
+        "#[stage : vertex] fn main(Base x) -> V { V v; return v; } "
+        "#[stage : fragment] fn main(Base x) -> vec4 { return vec4(x.color, 1.0); }",
+    ]
+    for source in invalid:
+        bad = path / "bad.rtsl"
+        bad.write_text(source)
+        run(bad, out, success=False)
+print("RTSL integration tests passed")

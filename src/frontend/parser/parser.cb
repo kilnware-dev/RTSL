@@ -1,0 +1,67 @@
+include "../token.cb";
+include "../source.cb";
+include "../ast/syntax.cb";
+include "../ast/native_types.cb";
+include "../../core/diagnostic.cb";
+
+import "../source.cb";
+import "../token.cb";
+import "../ast/syntax.cb";
+import "../ast/native_types.cb";
+import "../../core/diagnostic.cb";
+
+export class parser {
+    syntax_tree tree;
+    native_types natives;
+    diagnostic_queue diagnostics;
+    i32 cursor;
+    usize depth;
+}
+
+export fn peek(parser& state, source_file& source) -> token_kind {
+    return source.tokens[state.cursor].kind;
+}
+
+export fn ahead(parser& state, source_file& source, i32 distance) -> token_kind {
+    i32 index = state.cursor + distance;
+    if (index >= source.tokens.size()) {
+        return token_kind::end_of_file;
+    }
+    return source.tokens[index].kind;
+}
+
+export fn fail(mut parser& state, source_file& source, char* message) {
+    if (!state.diagnostics.failed()) {
+        @state.diagnostics.error(source.tokens[state.cursor].span, message);
+    }
+}
+
+export fn take(mut parser& state, source_file& source, token_kind kind) -> discard bool {
+    if (state.diagnostics.failed() || peek(state, source) != kind) {
+        return false;
+    }
+    ++state.cursor;
+    return true;
+}
+
+export fn expect(mut parser& state, source_file& source, token_kind kind, char* message) {
+    if (!take(@state, source, kind)) {
+        fail(@state, source, message);
+    }
+}
+
+export fn name(mut parser& state, source_file& source) -> i32 {
+    i32 index = state.cursor;
+    expect(@state, source, token_kind::identifier, "expected identifier");
+    return source.tokens[index].symbol;
+}
+
+export fn enter(mut parser& state, source_file& source) -> bool {
+    // Limit recursive syntax depth, not the size of the source or AST.
+    if (state.depth == 128) {
+        fail(@state, source, "syntax nesting limit exceeded");
+        return false;
+    }
+    ++state.depth;
+    return true;
+}

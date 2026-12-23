@@ -1,0 +1,238 @@
+include "../../core/trie.cb";
+include "../../core/source_span.cb";
+include "../token.cb";
+include "tables.cb";
+include "../source.cb";
+include "../../core/diagnostic.cb";
+include <std>;
+
+import "tables.cb";
+import "../source.cb";
+import "../token.cb";
+import "../../core/diagnostic.cb";
+import "../../core/source_span.cb";
+import "../../core/trie.cb";
+import <std::string_view>;
+
+class lexer {
+    lexer_tables tables;
+    usize cursor;
+    usize line;
+    usize column;
+}
+
+fn peek(source_file& source, lexer& state, usize ahead) -> u08 {
+    if (ahead >= source.contents.size() - state.cursor) {
+        return 0;
+    }
+    return (u08)source.contents.data()[state.cursor + ahead];
+}
+
+fn advance(mut lexer& state, source_file& source) {
+    if (peek(source, state, 0) == 10) {
+        ++state.line;
+        state.column = 1;
+    } else {
+        ++state.column;
+    }
+    ++state.cursor;
+}
+
+fn is_at_end(source_file& source, lexer& state) -> bool {
+    return state.cursor >= source.contents.size();
+}
+
+fn is_digit(u08 character) -> bool {
+    return character >= 0x30 && character <= 0x39;
+}
+
+fn is_identifier_start(u08 character) -> bool {
+    return (character >= 0x41 && character <= 0x5a)
+        || (character >= 0x61 && character <= 0x7a)
+        || character == 0x5f;
+}
+
+fn is_identifier_continue(u08 character) -> bool {
+    return is_identifier_start(character) || is_digit(character);
+}
+
+fn current_span(lexer& state) -> source_span {
+    source_span span;
+    span.offset = state.cursor;
+    span.line = state.line;
+    span.column = state.column;
+    return span;
+}
+
+fn skip_trivia(mut lexer& state, source_file& source, mut diagnostic_queue& diagnostics) {
+    while (!is_at_end(source, state)) {
+        u08 character = peek(source, state, 0);
+        if (character == 32 || (character >= 9 && character <= 13)) {
+            advance(@state, source);
+            continue;
+        }
+        if (character != 47) {
+            return;
+        }
+        u08 next = peek(source, state, 1);
+        if (next == 47) {
+            while (!is_at_end(source, state) && peek(source, state, 0) != 10) {
+                advance(@state, source);
+            }
+            continue;
+        }
+        if (next != 42) {
+            return;
+        }
+        source_span start = current_span(state);
+        advance(@state, source);
+        advance(@state, source);
+        while (!is_at_end(source, state)) {
+            if (peek(source, state, 0) == 42 && peek(source, state, 1) == 47) {
+                break;
+            }
+            advance(@state, source);
+        }
+        if (is_at_end(source, state)) {
+            @diagnostics.error(start, "unterminated block comment");
+            return;
+        }
+        advance(@state, source);
+        advance(@state, source);
+    }
+}
+
+fn lex_identifier(mut lexer& state, mut source_file& source, source_span start) -> token {
+    advance(@state, source);
+    while (is_identifier_continue(peek(source, state, 0))) {
+        advance(@state, source);
+    }
+
+    token result;
+    result.span = start;
+    result.span.length = state.cursor - start.offset;
+    std::string_view spelling = source.view(result.span);
+    trie_match<token_kind> keyword = state.tables.keywords.lookup(spelling);
+    result.kind = token_kind::identifier;
+    if (keyword.matched) {
+        result.kind = keyword.value;
+    }
+    result.symbol = @source.identifiers.intern(spelling);
+    return result;
+}
+
+fn lex_number(mut lexer& state, source_file& source, source_span start,
+              mut diagnostic_queue& diagnostics) -> token {
+    token result;
+    result.kind = token_kind::integer;
+    result.span = start;
+    while (is_digit(peek(source, state, 0))) {
+        advance(@state, source);
+    }
+    if (peek(source, state, 0) == 46) {
+        result.kind = token_kind::floating;
+        advance(@state, source);
+        while (is_digit(peek(source, state, 0))) {
+            advance(@state, source);
+        }
+    }
+    u08 next = peek(source, state, 0);
+    if (next == 101 || next == 69) {
+        result.kind = token_kind::floating;
+        advance(@state, source);
+        next = peek(source, state, 0);
+        if (next == 43 || next == 45) {
+            advance(@state, source);
+        }
+        if (!is_digit(peek(source, state, 0))) {
+            @diagnostics.error(start, "expected exponent digits");
+        }
+        while (is_digit(peek(source, state, 0))) {
+            advance(@state, source);
+        }
+    }
+    if (is_identifier_start(peek(source, state, 0))) {
+        @diagnostics.error(start, "unsupported numeric literal");
+    }
+    result.span.length = state.cursor - start.offset;
+    return result;
+}
+
+fn lex_string(mut lexer& state, source_file& source, source_span start,
+              mut diagnostic_queue& diagnostics) -> token {
+    token result;
+    result.kind = token_kind::string_literal;
+    result.span = start;
+    advance(@state, source);
+    while (!is_at_end(source, state)) {
+        u08 character = peek(source, state, 0);
+        if (character == 34 || character == 10 || character == 13) {
+            break;
+        }
+        if (character == 92) {
+            advance(@state, source);
+            if (is_at_end(source, state)) {
+                break;
+            }
+        }
+        advance(@state, source);
+    }
+    if (peek(source, state, 0) != 34) {
+        @diagnostics.error(start, "unterminated string literal");
+    } else {
+        advance(@state, source);
+    }
+    result.span.length = state.cursor - start.offset;
+    return result;
+}
+
+fn lex_punctuator(mut lexer& state, source_file& source, source_span start,
+                  mut diagnostic_queue& diagnostics) -> token {
+    token result;
+    result.span = start;
+    std::string_view rest(source.contents.data() + state.cursor,
+                          source.contents.size() - state.cursor);
+    trie_match<token_kind> match = state.tables.punctuators.lookup_longest(rest);
+    if (!match.matched) {
+        result.kind = token_kind::illegal;
+        @diagnostics.error(start, "invalid source character");
+        advance(@state, source);
+    } else {
+        result.kind = match.value;
+        for (usize index = 0; index < match.length; ++index) {
+            advance(@state, source);
+        }
+    }
+    result.span.length = state.cursor - start.offset;
+    return result;
+}
+
+export fn lex(mut source_file& source, mut diagnostic_queue& diagnostics) -> bool {
+    lexer state;
+    state.line = 1;
+    state.column = 1;
+
+    while (!diagnostics.failed()) {
+        skip_trivia(@state, source, @diagnostics);
+        if (is_at_end(source, state) || diagnostics.failed()) {
+            break;
+        }
+        source_span start = current_span(state);
+        u08 character = peek(source, state, 0);
+        i32 index = @source.tokens.append();
+        if (is_identifier_start(character)) {
+            source.tokens[index] = lex_identifier(@state, @source, start);
+        } else if (is_digit(character)) {
+            source.tokens[index] = lex_number(@state, source, start, @diagnostics);
+        } else if (character == 34) {
+            source.tokens[index] = lex_string(@state, source, start, @diagnostics);
+        } else {
+            source.tokens[index] = lex_punctuator(@state, source, start, @diagnostics);
+        }
+    }
+
+    i32 end = @source.tokens.append();
+    source.tokens[end].kind = token_kind::end_of_file;
+    source.tokens[end].span = current_span(state);
+    return !diagnostics.failed();
+}

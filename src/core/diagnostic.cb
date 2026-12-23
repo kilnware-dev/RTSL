@@ -1,0 +1,52 @@
+include "typed_pool.cb";
+include "source_span.cb";
+include <clib>;
+include <std>;
+
+import "source_span.cb";
+import "typed_pool.cb";
+import <clib>;
+import <std::string_view>;
+
+export class diagnostic {
+    source_span span;
+    char* message;
+}
+
+export class diagnostic_queue {
+  public:
+    fn error(mut this, source_span span, char* message) {
+        i32 index = @this.entries.append();
+        this.entries[index].span = span;
+        this.entries[index].message = message;
+    }
+
+    fn failed(this) -> bool {
+        return this.entries.size() != 0;
+    }
+
+    typed_pool<diagnostic> entries;
+}
+
+fn print_number(usize value) {
+    if (value >= 10) {
+        print_number(value / 10);
+    }
+    clib::putchar(48 + (i32)(value % 10));
+}
+
+export fn print_diagnostics(diagnostic_queue& diagnostics, char* path) {
+    for (i32 index = 0; index < diagnostics.entries.size(); ++index) {
+        diagnostic& entry = diagnostics.entries[index];
+        std::string_view filename(path);
+        for (usize offset = 0; offset < filename.size(); ++offset) {
+            clib::putchar((i32)(u08)filename.data()[offset]);
+        }
+        clib::putchar(58);
+        print_number(entry.span.line);
+        clib::putchar(58);
+        print_number(entry.span.column);
+        clib::putchar(32);
+        clib::puts(entry.message);
+    }
+}

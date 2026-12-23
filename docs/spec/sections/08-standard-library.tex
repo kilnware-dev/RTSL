@@ -1,0 +1,13 @@
+\section{Standard Library}
+\provision
+Compiler-defined functions use the ordinary Cinnabar intrinsic linkage declaration model. Their declarations participate in semantic interface production and ordinary name lookup. Exposure of a declaration does not by itself establish that its implementation is available for host execution.
+\begin{example}
+\begin{cbcode}
+extern "intrinsic" fn dot(vec3 a, vec3 b) -> f32;
+\end{cbcode}
+\end{example}
+\provision
+The standard library provides the distinguished \code{Position} type described in the shader stage clause.
+\begin{openitem}
+The full intrinsic inventory, overload sets, host availability, standard-library organization and distinguished interface type declarations remain to be specified.
+\end{openitem}

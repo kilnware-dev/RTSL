@@ -1,0 +1,27 @@
+\section{Attributes}
+\subsection{Syntax}
+\begin{grammarcode}
+attribute specifier = "#", "[", attribute,
+                      {",", attribute}, "]";
+attribute = identifier, [":", attribute value];
+attribute value = <???>;
+\end{grammarcode}
+\provision
+An attribute associates an identifier key with a value on a declaration. A key without an explicit value has the value null. Attribute values may include identifiers, numbers and strings. Attribute keys require no prior declaration and introduce no reserved bare identifiers.
+\begin{example}
+\begin{cbcode}
+#[stage : vertex]
+#[example]
+#[custom : 42, name : "sample"]
+\end{cbcode}
+\end{example}
+\subsection{Semantics and Introspection}
+\provision
+The presence of an attribute with a null value is distinct from the absence of that attribute. An absent key is not an implicit entry with a null value.
+\provision
+Attributes are available for compile-time introspection and may be inspected by the compiler. An attribute is not rejected merely because its key is unknown or its placement or value has no compiler-defined interpretation. No attribute declaration or schema is required.
+\provision
+Attributes are retained in semantic interfaces. The attribute model is intended to be shared with Cinnabar.
+\begin{openitem}
+The complete value grammar, identifier resolution within values, repeated keys, permitted attachment positions and introspection syntax remain to be specified. The interpretation of attributes by particular language facilities is distinct from the validity of the attribute itself.
+\end{openitem}

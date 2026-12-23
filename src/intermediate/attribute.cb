@@ -1,0 +1,48 @@
+include "../ir/module.cb";
+include "../frontend/ast/syntax.cb";
+include "context.cb";
+
+import "context.cb";
+import "../frontend/ast/syntax.cb";
+import "../ir/module.cb";
+
+export fn attach_attributes(mut lowering_context& context, i32 first, attribute_owner kind, i32 owner) {
+    i32 node = first;
+    while (node != 0) {
+        syntax_node& syntax = context.syntax.nodes[node];
+        i32 index = @context.ir.attributes.append();
+        mut ir_attribute& attribute = context.ir.attributes[index];
+        attribute.owner_kind = kind;
+        attribute.owner = owner;
+        attribute.key = syntax.name;
+        attribute.value_first = syntax.value_first;
+        attribute.value_count = syntax.value_count;
+        node = syntax.next;
+    }
+}
+
+export fn stage_for(mut lowering_context& context, i32 first) -> shader_stage {
+    shader_stage result = shader_stage::helper;
+    i32 node = first;
+    while (node != 0) {
+        syntax_node& syntax = context.syntax.nodes[node];
+        if (syntax.name == context.symbols.stage) {
+            context.current_node = node;
+            if (result != shader_stage::helper || syntax.value_count != 1) {
+                diagnose(@context, "ambiguous or missing stage designation");
+                return shader_stage::helper;
+            }
+            i32 name = context.source.tokens[syntax.value_first].symbol;
+            if (name == context.symbols.vertex) {
+                result = shader_stage::vertex;
+            } else if (name == context.symbols.fragment) {
+                result = shader_stage::fragment;
+            } else {
+                diagnose(@context, "unsupported shader stage");
+                return shader_stage::helper;
+            }
+        }
+        node = syntax.next;
+    }
+    return result;
+}
