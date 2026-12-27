@@ -14,6 +14,7 @@ export class command_line {
     char* input;
     char* output;
     char* error;
+    i32 spirv_stage;
     command_line_status status;
 }
 
@@ -53,6 +54,23 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
             result.output = argv[index];
             continue;
         }
+        if (options && argument.equals("--spirv")) {
+            if (result.spirv_stage != 0 || index + 1 >= argc) {
+                result.status = command_line_status::invalid;
+                result.error = "missing or repeated SPIR-V stage";
+                return result;
+            }
+            ++index;
+            std::string_view stage(argv[index]);
+            if (stage.equals("vertex")) result.spirv_stage = 1;
+            else if (stage.equals("fragment")) result.spirv_stage = 2;
+            else {
+                result.status = command_line_status::invalid;
+                result.error = "expected vertex or fragment SPIR-V stage";
+                return result;
+            }
+            continue;
+        }
         if (options && argument.starts_with(option_prefix)) {
             result.status = command_line_status::invalid;
             result.error = "unknown option";
@@ -83,5 +101,6 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
 export fn print_usage() {
     clib::puts("Usage: rtslc [options] input.rtsl");
     clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
+    clib::puts("  --spirv STAGE        Write a Vulkan SPIR-V vertex or fragment module.");
     clib::puts("  -h, --help           Show this help.");
 }
