@@ -45,3 +45,6 @@ targets:
   ir-verify-tests:
     type: executable
     entry: tests/verify.cb
+  binary32-tests:
+    type: executable
+    entry: tests/binary32.cb

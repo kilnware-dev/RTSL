@@ -1,0 +1,188 @@
+include <std>;
+import <std::string_view>;
+
+// The decimal-to-binary32 conversion is exact round-to-nearest, ties-to-even.
+// It does not evaluate the spelling as a host float or round via f64.
+export class invalid_binary32_literal {}
+export class binary32_overflow {}
+
+class decimal_number {
+    std::string_view text;
+    usize first_nonzero;
+    usize significand_end;
+    i128 power;
+    bool negative;
+    bool nonzero;
+}
+
+fn decimal_digit(char character) -> bool {
+    return character >= '0' && character <= '9';
+}
+
+fn normalize_decimal(std::string_view text) -> decimal_number | invalid_binary32_literal {
+    decimal_number number;
+    number.text = text;
+    usize index = 0;
+    if (text.size() == 0) return invalid_binary32_literal();
+    char initial = text.data()[0];
+    if (initial == '-' || initial == '+') {
+        number.negative = initial == '-';
+        ++index;
+    }
+    // RTSL numeric tokens are digit-leading; the optional sign also permits
+    // directly converting a signed spelling without losing signed zero.
+    if (index == text.size() || !decimal_digit(text.data()[index]))
+        return invalid_binary32_literal();
+
+    bool dot = false;
+    usize digits_before_dot = 0;
+    usize leading_zeroes = 0;
+    for (; index < text.size(); ++index) {
+        char current = text.data()[index];
+        if (current == 'e' || current == 'E') break;
+        if (current == '.' && !dot) {
+            dot = true;
+            continue;
+        }
+        if (!decimal_digit(current)) return invalid_binary32_literal();
+        if (!dot) ++digits_before_dot;
+        if (!number.nonzero) {
+            if (current == '0') ++leading_zeroes;
+            else {
+                number.first_nonzero = index;
+                number.nonzero = true;
+            }
+        }
+        if (current != '0') number.significand_end = index + 1;
+    }
+
+    i128 exponent = 0;
+    if (index < text.size()) {
+        ++index;
+        bool negative_exponent = false;
+        if (index < text.size() && (text.data()[index] == '-' || text.data()[index] == '+')) {
+            negative_exponent = text.data()[index] == '-';
+            ++index;
+        }
+        if (index == text.size()) return invalid_binary32_literal();
+        // An exponent exceeding the entire input length plus this margin
+        // cannot be brought into binary32 range by the significand's length.
+        // Saturation is used only for that already decisive magnitude.
+        i128 cap = (i128)text.size() + 200;
+        for (; index < text.size(); ++index) {
+            char current = text.data()[index];
+            if (!decimal_digit(current)) return invalid_binary32_literal();
+            if (exponent < cap) {
+                exponent = exponent * 10 + (i128)(current - '0');
+                if (exponent > cap) exponent = cap;
+            }
+        }
+        if (negative_exponent) exponent = -exponent;
+    }
+    number.power = (i128)digits_before_dot - (i128)leading_zeroes - 1 + exponent;
+    return number;
+}
+
+// A midpoint is an odd positive integer (at most 25 bits) times 2^e,
+// where -150 <= e <= 103. Its exact decimal significand needs at most
+// 8 + 105 digits (5^150 has 105 decimal digits); 114 slots suffice.
+class decimal_midpoint {
+    u08[114] digits; // least significant digit first
+    usize count;
+    i32 scale;
+}
+
+fn exact_midpoint(u32 lower) -> decimal_midpoint {
+    u32 fraction = lower & 0x7fffff;
+    u32 exponent = (lower >> 23) & 255;
+    u32 significand;
+    i32 power;
+    if (exponent == 0) {
+        significand = 2 * fraction + 1;
+        power = -150;
+    } else {
+        significand = 2 * (0x800000 | fraction) + 1;
+        power = (i32)exponent - 151;
+    }
+
+    decimal_midpoint midpoint;
+    while (significand != 0) {
+        midpoint.digits[midpoint.count] = (u08)(significand % 10);
+        ++midpoint.count;
+        significand = significand / 10;
+    }
+    i32 iterations = power;
+    u32 factor = 2;
+    if (power < 0) {
+        iterations = -power;
+        factor = 5;
+        midpoint.scale = power;
+    }
+    for (i32 iteration = 0; iteration < iterations; ++iteration) {
+        u32 carry = 0;
+        for (usize digit = 0; digit < midpoint.count; ++digit) {
+            u32 product = (u32)midpoint.digits[digit] * factor + carry;
+            midpoint.digits[digit] = (u08)(product % 10);
+            carry = product / 10;
+        }
+        if (carry != 0) {
+            midpoint.digits[midpoint.count] = (u08)carry;
+            ++midpoint.count;
+        }
+    }
+    return midpoint;
+}
+
+fn compare_midpoint(decimal_number& number, decimal_midpoint& midpoint) -> i32 {
+    i128 power = (i128)midpoint.count - 1 + (i128)midpoint.scale;
+    if (number.power < power) return -1;
+    if (number.power > power) return 1;
+    usize index = number.first_nonzero;
+    usize remaining = midpoint.count;
+    // The decimal power already aligns the first significant digits. Pad
+    // either significand with zeroes, ignoring the source decimal point.
+    while (index < number.significand_end || remaining != 0) {
+        if (index < number.significand_end && number.text.data()[index] == '.')
+            ++index;
+        u08 input_digit = 0;
+        if (index < number.significand_end) {
+            input_digit = (u08)(number.text.data()[index] - '0');
+            ++index;
+        }
+        u08 threshold_digit = 0;
+        if (remaining != 0) {
+            --remaining;
+            threshold_digit = midpoint.digits[remaining];
+        }
+        if (input_digit < threshold_digit) return -1;
+        if (input_digit > threshold_digit) return 1;
+    }
+    return 0;
+}
+
+export fn parse_binary32(std::string_view text) -> u32 | invalid_binary32_literal | binary32_overflow {
+    decimal_number number = normalize_decimal(text) ?? {
+        case decimal_number normalized: yield normalized;
+        case invalid_binary32_literal failure: return failure;
+    };
+    u32 sign = 0;
+    if (number.negative) sign = 0x80000000;
+    if (!number.nonzero) return sign;
+
+    // Positive finite bit patterns have increasing numeric values. The last
+    // boundary is the midpoint between max finite and the hypothetical 2^128
+    // value: rounding there or above selects the overflow sentinel.
+    u32 low = 0;
+    u32 high = 0x7f800000;
+    while (low < high) {
+        u32 middle = low + (high - low) / 2;
+        decimal_midpoint midpoint = exact_midpoint(middle);
+        i32 comparison = compare_midpoint(number, midpoint);
+        if (comparison > 0 || (comparison == 0 && (middle & 1) != 0))
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    if (low == 0x7f800000) return binary32_overflow();
+    return sign | low;
+}

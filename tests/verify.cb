@@ -119,5 +119,26 @@ fn main(i32 argc, char** argv) -> i32 {
     ir.instructions[3].type = 2;
     ir.functions[0].result = 2;
     if (!verify_ir(ir)) { return 20; }
+
+    ir_module floating;
+    discard append_type(@floating, type_kind::void_type, -1, 0);
+    discard append_type(@floating, type_kind::boolean, -1, 0);
+    discard append_type(@floating, type_kind::signed_integer, -1, 0);
+    discard append_type(@floating, type_kind::unsigned_integer, -1, 0);
+    discard append_type(@floating, type_kind::floating, -1, 0);
+    discard @floating.functions.append();
+    floating.functions[0].previous_overload = -1;
+    floating.functions[0].result = 4;
+    floating.functions[0].instruction_count = 2;
+    emit(@floating, opcode::literal, 4, 0, -1, -1, -1);
+    emit(@floating, opcode::ret, 0, 0, -1, -1, -1);
+    floating.instructions[0].floating_bits = 0x80000000;
+    if (!verify_ir(floating)) return 21; // negative zero is finite
+    floating.instructions[0].floating_bits = 0x7f7fffff;
+    if (!verify_ir(floating)) return 22;
+    floating.instructions[0].floating_bits = 0x7f800000;
+    if (verify_ir(floating)) return 23; // infinity is not a finite literal
+    floating.instructions[0].floating_bits = 0x7fc00000;
+    if (verify_ir(floating)) return 24; // NaN is not a finite literal
     return 0;
 }

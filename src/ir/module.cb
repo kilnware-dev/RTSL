@@ -114,6 +114,8 @@ export class ir_instruction {
     i32 b;
     i32 c;
     i32 d;
+    // Typed payload for a floating literal, independent of source spelling.
+    u32 floating_bits;
 }
 
 export class ir_interface {

@@ -48,6 +48,11 @@ class artifact_writer {
         this.number(value);
     }
 
+    fn binary32_bits(this, u32 bits) {
+        for (i32 shift = 28; shift >= 0; shift = shift - 4)
+            this.character(hex_digit((i32)((bits >> (u32)shift) & 15)));
+    }
+
     fn view(this, std::string_view value) {
         for (usize index = 0; index < value.size(); ++index) {
             this.character((i32)(u08)value.data()[index]);
@@ -198,7 +203,10 @@ fn write_instructions(artifact_writer& writer, source_file& source, ir_module& i
         writer.integer_field(entry.type);
         if (entry.operation == opcode::literal) {
             writer.character(32);
-            writer.view(source.spelling(entry.a));
+            if (ir.types[entry.type].kind == type_kind::floating)
+                writer.binary32_bits(entry.floating_bits);
+            else
+                writer.view(source.spelling(entry.a));
         } else {
             writer.integer_field(entry.a);
         }
@@ -211,7 +219,7 @@ fn write_instructions(artifact_writer& writer, source_file& source, ir_module& i
 
 export fn write_ir(source_file& source, ir_module& ir, mut void* stream) -> bool {
     artifact_writer writer(stream);
-    writer.text("RTSL-IR 1\n");
+    writer.text("RTSL-IR 2\n");
     write_types(writer, source, ir);
     write_uniforms(writer, source, ir);
     write_functions(writer, source, ir);

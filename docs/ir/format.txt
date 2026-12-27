@@ -1,4 +1,4 @@
-RTSL IR 1 -- initial implementation format
+RTSL IR 2 -- typed binary32 literal payloads
 
 This is a backend-independent, textual intermediate representation, not
 GLSL, SPIR-V, machine code, or a Cinnabar semantic interface. It is an
@@ -20,7 +20,7 @@ Rows
 ----
 
 ASCII, one row per line, whitespace separated. A file begins with
-"RTSL-IR 1" and ends with "end". IDs are zero-based, -1 means absent.
+"RTSL-IR 2" and ends with "end". IDs are zero-based, -1 means absent.
 Names are identifiers or "-" for anonymous types. The serialized file
 does not require the original source or an external string table.
 
@@ -80,7 +80,9 @@ inst ID OPCODE TYPE A B C D
 Opcode / operands
 -----------------
 
- 1 literal       A: decimal or boolean source spelling
+ 1 literal       A: decimal integer or boolean source spelling; for f32,
+                     exactly eight lowercase hexadecimal digits, encoding
+                     the finite IEEE 754 binary32 bits (including sign)
  2 zero          recursively default/zero-initialize TYPE
  3 local_address A: local ID
  4 member_address A: parent address, B: zero-based flattened record member
@@ -114,9 +116,11 @@ Opcode / operands
 Arithmetic is typed. The frontend allows same-type numeric scalar or
 vector arithmetic, vector/scalar multiplication and division, scalar/vector
 multiplication, and mat4 * vec4. Comparisons are scalar; no implicit
-numeric conversions are implemented. Scalar/float exponent spellings
-are retained; complete target literal range and rounding validation
-are not implemented yet.
+numeric conversions are implemented. The compiler rounds decimal floating
+literals to finite binary32 with exact round-to-nearest, ties-to-even,
+before serialization; overflow is diagnosed. Consumers decode the bits
+rather than parse decimal floating spellings again. Version 1 is not
+accepted as version 2.
 
 Initial subset and limits
 -------------------------
@@ -141,7 +145,7 @@ Initial subset and limits
   and IR records use growing typed arenas with stable references, bounded
   by memory and the signed 32-bit artifact ID representation rather than
   fixed source/table capacities. Recursive syntax and lowering depth are
-  limited to 128 levels. The v1 instruction operand schema is unchanged.
+  limited to 128 levels. Version 2 changes only floating literal payloads.
   Allocation failure in an internal arena is fatal; source read failure
   is reported through the driver.
 
@@ -172,4 +176,4 @@ driver              command-line parsing and compilation session
 
 No forwards are used for Cinnabar functions defined in the project;
 source registration and ordinary imports handle circular dependencies.
-The shader language subset and external artifact format remain unchanged.
+The binary32 payload encoding is an implementation format, not a language requirement.

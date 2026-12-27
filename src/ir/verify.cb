@@ -237,7 +237,10 @@ fn verify_instruction(ir_module& ir, ir_function& owner, i32 index, i32 function
     }
     opcode operation = instruction.operation;
     if (operation == opcode::literal) {
-        return scalar_type(ir, instruction.type) && instruction.a >= 0;
+        if (!scalar_type(ir, instruction.type) || instruction.a < 0) return false;
+        if (ir.types[instruction.type].kind == type_kind::floating)
+            return (instruction.floating_bits & 0x7f800000) != 0x7f800000;
+        return true;
     }
     if (operation == opcode::zero) {
         return valid_value_type(ir, instruction.type);

@@ -7,6 +7,7 @@ include "binary.cb";
 include "call.cb";
 include <std>;
 include "../../core/typed_pool.cb";
+include "../../core/binary32.cb";
 include "../../core/diagnostic.cb";
 include "../../core/symbol_map.cb";
 include "../../frontend/source.cb";
@@ -21,6 +22,7 @@ import "../../ir/module.cb";
 import <std::string_view>;
 import <std::limits>;
 import "../../core/typed_pool.cb";
+import "../../core/binary32.cb";
 import "../../core/diagnostic.cb";
 import "../../core/symbol_map.cb";
 import "../../frontend/source.cb";
@@ -28,9 +30,19 @@ import "../../frontend/source.cb";
 fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value {
     token& literal = context.source.tokens[token_index];
     i32 type = context.primitives.boolean;
+    u32 floating_bits = 0;
     switch (literal.kind) {
         case token_kind::floating: {
             type = context.primitives.floating;
+            floating_bits = parse_binary32(context.source.spelling(token_index)) ?? {
+                case u32 bits: yield bits;
+                case invalid_binary32_literal:
+                    diagnose(@context, "malformed floating literal");
+                    return typed_value();
+                case binary32_overflow:
+                    diagnose(@context, "floating literal out of binary32 range");
+                    return typed_value();
+            };
             break;
         }
         case token_kind::integer: {
@@ -50,6 +62,8 @@ fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value 
         default: break;
     }
     i32 value = append_instruction(@context, opcode::literal, type, token_index, -1, -1, -1);
+    if (value >= 0 && type == context.primitives.floating)
+        context.ir.instructions[value].floating_bits = floating_bits;
     return typed_value(type, value, false);
 }
 

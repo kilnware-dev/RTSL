@@ -15,7 +15,7 @@ def run(source, output, success=True):
         assert not output.exists(), "failed compilation created an artifact"
         return []
     rows = [line.split() for line in output.read_text().splitlines()]
-    assert rows[0] == ["RTSL-IR", "1"] and rows[-1] == ["end"]
+    assert rows[0] == ["RTSL-IR", "2"] and rows[-1] == ["end"]
     return rows
 
 with tempfile.TemporaryDirectory() as path:
@@ -76,7 +76,28 @@ with tempfile.TemporaryDirectory() as path:
     run(nested, out)
     out.unlink()
 
+    literals = path / "literals.rtsl"
+    literals.write_text(
+        "fn even() -> f32 { return 1.000000059604644775390625; }\n"
+        "fn above() -> f32 { return 1.000000059604644775390626; }\n"
+        "fn min_subnormal() -> f32 { return 1e-45; }\n"
+        "fn below_subnormal() -> f32 { return 1e-46; }\n"
+        "fn max_finite() -> f32 { return 3.40282346638528859811704183484516925440e38; }\n"
+        "fn negative_zero() -> f32 { return -0.0; }\n"
+        "fn integer_unchanged() -> i32 { return 42; }\n"
+        "fn bool_unchanged() -> bool { return true; }\n"
+    )
+    rows = run(literals, out)
+    assert [r[4] for r in rows if r[0] == "inst" and r[2:4] == ["1", "4"]] == [
+        "3f800000", "3f800001", "00000001", "00000000", "7f7fffff", "00000000"
+    ], rows
+    assert any(r[0] == "inst" and r[2:5] == ["1", "2", "42"] for r in rows)
+    assert any(r[0] == "inst" and r[2:5] == ["1", "1", "true"] for r in rows)
+    assert any(r[0] == "inst" and r[2:4] == ["11", "4"] for r in rows)
+    out.unlink()
     invalid = [
+        "fn broken() -> f32 { return 3.40282356779733661637539395458142568448e38; }",
+        "fn broken() -> f32 { return 1e999999999999999999999; }",
         "fn broken() -> f32 { return 1; }",
         "fn broken() -> f32 { f32 x; }",
         "fn broken() -> f32 { return unknown; }",
