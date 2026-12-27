@@ -4,6 +4,9 @@ include "../source.cb";
 include "parser.cb";
 include "type.cb";
 include "statement.cb";
+include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
+include "../ast/native_types.cb";
 
 import "parser.cb";
 import "type.cb";
@@ -11,6 +14,9 @@ import "statement.cb";
 import "../source.cb";
 import "../token.cb";
 import "../ast/syntax.cb";
+import "../../core/typed_pool.cb";
+import "../../core/diagnostic.cb";
+import "../ast/native_types.cb";
 
 fn parse_attributes(mut parser& state, source_file& source) -> i32 {
     i32 first = 0;
@@ -106,7 +112,7 @@ export fn parse(mut parser& state, mut source_file& source) -> bool {
         i32 start = state.cursor;
         i32 declaration = 0;
         switch (peek(state, source)) {
-            case token_kind::kw_class:
+            case token_kind::kw_class: fallthrough;
             case token_kind::kw_struct: {
                 ++state.cursor;
                 declaration = parse_record(@state, source, start);

@@ -5,6 +5,9 @@ include "context.cb";
 include "type.cb";
 include "attribute.cb";
 include "statement.cb";
+include "../core/typed_pool.cb";
+include "../core/diagnostic.cb";
+include "../core/symbol_map.cb";
 
 import "context.cb";
 import "type.cb";
@@ -13,6 +16,9 @@ import "statement.cb";
 import "../frontend/ast/syntax.cb";
 import "../frontend/ast/native_types.cb";
 import "../ir/module.cb";
+import "../core/typed_pool.cb";
+import "../core/diagnostic.cb";
+import "../core/symbol_map.cb";
 
 fn append_field(mut lowering_context& context, i32 record, i32 name, i32 type, bool position) -> i32 {
     ir_type& owner = context.ir.types[record];

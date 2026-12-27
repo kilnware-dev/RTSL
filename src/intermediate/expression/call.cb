@@ -4,6 +4,8 @@ include "../context.cb";
 include "../type.cb";
 include "expression.cb";
 include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
+include "../../core/symbol_map.cb";
 
 import "../context.cb";
 import "../type.cb";
@@ -11,6 +13,8 @@ import "expression.cb";
 import "../../core/typed_pool.cb";
 import "../../frontend/ast/syntax.cb";
 import "../../ir/module.cb";
+import "../../core/diagnostic.cb";
+import "../../core/symbol_map.cb";
 
 fn argument_id(typed_pool<typed_value>& arguments, i32 index) -> i32 {
     if (index >= arguments.size()) {

@@ -2,14 +2,15 @@
 \subsection{Semantic Interface Production}
 \provision
 The RTSL compiler shall produce a CBI semantic interface consumable directly by Crucible. The interface exposes shader declarations, including types and intrinsic declarations, and compiler-generated metadata. The shader artifact and its semantic interface shall describe the same compilation result.
-\provision
-A Cinnabar source unit may consume the interface using the following forms:
-\begin{cbcode}
-include "foo.rtsl";
-import "foo.rtsl" as foo;
-\end{cbcode}
-\provision
-The include form exposes declarations according to Cinnabar inclusion semantics. The import form permits qualified access through the specified alias.
+\provision\label{prov:rtsl-configured-interface-generator}
+A Cinnabar project may configure an RTSL compiler executable as the semantic-interface generator for RTSL files. A quoted import such as \code{import "foo.rtsl";} consumes the CBI produced for the file without requiring registration as Cinnabar source. The declarations exposed by that interface follow the ordinary Cinnabar import, qualification, visibility and access rules.
+
+\provision\label{prov:rtsl-interface-layout-agreement}
+The CBI exposes semantic types and declarations of the corresponding shader compilation. Where data is exchanged between the host and shader, exposed sizes, alignments and member offsets shall describe the agreed representation of that data and agree with the shader artifact. This does not imply that every shader-internal representation is a valid Cinnabar object representation.
+
+\provision\label{prov:rtsl-binding-location-agreement}
+Exposed compile-time resource binding numbers, descriptor sets where applicable, and interface locations shall denote the actual assignments of the corresponding shader artifact. A host import does not independently allocate these values. Compilation failure, including failure to produce a required semantic interface, shall not establish a successful shader compilation result.
+
 \subsection{Synthetic Declarations}
 \provision
 A CBI may expose declarations that do not occur in the source unit. Such declarations may include compile-time constants representing assigned interface numbers.
@@ -25,9 +26,9 @@ struct Point {
 \end{cbcode}
 A Cinnabar consumer may use:
 \begin{cbcode}
-import "foo.rtsl" as foo;
-foo::Point point;
-u32 location = foo::Point::position;
+import "foo.rtsl";
+Point point;
+u32 location = Point::position;
 point.position = vec3(0.0, 1.0, 0.0);
 \end{cbcode}
 The qualified name denotes the assigned location, not the instance member value. The precise integer type of the generated constant remains open.

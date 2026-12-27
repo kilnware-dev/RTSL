@@ -1,10 +1,16 @@
 include "../ir/module.cb";
 include "../frontend/ast/syntax.cb";
 include "context.cb";
+include "../core/typed_pool.cb";
+include "../frontend/source.cb";
+include "../frontend/token.cb";
 
 import "context.cb";
 import "../frontend/ast/syntax.cb";
 import "../ir/module.cb";
+import "../core/typed_pool.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
 
 export fn attach_attributes(mut lowering_context& context, i32 first, attribute_owner kind, i32 owner) {
     i32 node = first;

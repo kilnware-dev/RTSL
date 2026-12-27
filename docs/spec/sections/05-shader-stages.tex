@@ -31,6 +31,11 @@ fn main(Vertex vertex) -> vec4 {
 }
 \end{cbcode}
 \end{example}
+\subsection{Emission}
+\provision\label{prov:rtsl-emission}
+An emission statement of the form \code{emit expression;} updates the function's implicit return value through the applicable overload of \code{operator<-}. The statement does not return from the function. The selected operator determines the effect on the return value.
+\provision\label{prov:rtsl-geometry-end}
+For primitive output, a vertex operand and an end-marker operand designate different overloads of the output type's \code{operator<-}. The value \code{end}, of type \code{End}, is an ordinary constant operand; it is not a special form of the emission statement. The end-marker overload ends the current primitive.
 \begin{openitem}
-Stage selection, interface matching, interpolation, geometry emission, primitive topology and the complete set of distinguished interface types remain to be specified.
+Stage selection, interface matching, interpolation, initialization of the implicit return value, the complete primitive topology and emission contracts, and the complete set of distinguished interface types remain to be specified.
 \end{openitem}

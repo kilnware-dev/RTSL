@@ -6,6 +6,10 @@ include "../type.cb";
 include "binary.cb";
 include "call.cb";
 include <std>;
+include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
+include "../../core/symbol_map.cb";
+include "../../frontend/source.cb";
 
 import "../context.cb";
 import "../type.cb";
@@ -15,6 +19,11 @@ import "../../frontend/ast/syntax.cb";
 import "../../frontend/token.cb";
 import "../../ir/module.cb";
 import <std::string_view>;
+import <std::limits>;
+import "../../core/typed_pool.cb";
+import "../../core/diagnostic.cb";
+import "../../core/symbol_map.cb";
+import "../../frontend/source.cb";
 
 fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value {
     token& literal = context.source.tokens[token_index];

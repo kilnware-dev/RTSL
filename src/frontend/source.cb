@@ -43,9 +43,10 @@ export fn read_source(mut source_file& source, char* path) -> bool {
     bool success = true;
     while (character >= 0 && success) {
         @source.contents.push_back((char)character) ?? {
-            case void: {}
+            case void: yield;
             default: {
                 success = false;
+                yield;
             }
         };
         character = fgetc(stream);

@@ -50,7 +50,7 @@ export class syntax_tree {
     typed_pool<syntax_node> nodes;
     i32 root;
 
-    fn syntax_tree(mut this) {
+    fn syntax_tree() {
         @this.nodes.append();
     }
 

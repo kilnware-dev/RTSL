@@ -3,19 +3,23 @@ include "../ast/syntax.cb";
 include "../token.cb";
 include "../source.cb";
 include "parser.cb";
+include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
 
 import "parser.cb";
 import "../source.cb";
 import "../token.cb";
 import "../ast/syntax.cb";
 import "../ast/native_types.cb";
+import "../../core/typed_pool.cb";
+import "../../core/diagnostic.cb";
 
 fn is_primitive(token_kind kind) -> bool {
     switch (kind) {
-        case token_kind::kw_void:
-        case token_kind::kw_bool:
-        case token_kind::kw_i32:
-        case token_kind::kw_u32:
+        case token_kind::kw_void: fallthrough;
+        case token_kind::kw_bool: fallthrough;
+        case token_kind::kw_i32: fallthrough;
+        case token_kind::kw_u32: fallthrough;
         case token_kind::kw_f32: return true;
         default: return false;
     }

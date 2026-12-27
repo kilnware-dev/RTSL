@@ -12,7 +12,7 @@ import <clib>;
 
 export class identifier_table {
   public:
-    fn identifier_table(mut this) {
+    fn identifier_table() {
         @this.strings.append();
     }
 
@@ -24,9 +24,10 @@ export class identifier_table {
         i32 id = @this.strings.append();
         mut std::string& owned = this.strings[id];
         @owned.assign(spelling.data(), spelling.size()) ?? {
-            case void: {}
+            case void: yield;
             default: {
                 clib::abort();
+                yield;
             }
         };
         @this.symbols.insert(spelling, id);

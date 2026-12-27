@@ -1,0 +1,123 @@
+include "../src/ir/module.cb";
+include "../src/ir/verify.cb";
+include "../src/core/typed_pool.cb";
+
+import "../src/ir/module.cb";
+import "../src/ir/verify.cb";
+import "../src/core/typed_pool.cb";
+
+fn append_type(mut ir_module& ir, type_kind kind, i32 element, i32 width) -> i32 {
+    i32 id = @ir.types.append();
+    ir.types[id].kind = kind;
+    ir.types[id].element = element;
+    ir.types[id].width = width;
+    ir.types[id].base = -1;
+    return id;
+}
+
+fn emit(mut ir_module& ir, opcode operation, i32 type, i32 a, i32 b, i32 c, i32 d) {
+    i32 id = @ir.instructions.append();
+    ir.instructions[id].operation = operation;
+    ir.instructions[id].type = type;
+    ir.instructions[id].a = a;
+    ir.instructions[id].b = b;
+    ir.instructions[id].c = c;
+    ir.instructions[id].d = d;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    ir_module ir;
+    discard append_type(@ir, type_kind::void_type, -1, 0);
+    discard append_type(@ir, type_kind::boolean, -1, 0);
+    discard append_type(@ir, type_kind::signed_integer, -1, 0);
+    discard append_type(@ir, type_kind::unsigned_integer, -1, 0);
+    discard append_type(@ir, type_kind::floating, -1, 0);
+    i32 vector = append_type(@ir, type_kind::vector, 2, 2);
+    i32 record = append_type(@ir, type_kind::record, -1, 0);
+    discard @ir.fields.append();
+    ir.fields[0].type = vector;
+    ir.types[record].first_field = 0;
+    ir.types[record].field_count = 1;
+
+    discard @ir.functions.append();
+    ir.functions[0].stage = shader_stage::helper;
+    ir.functions[0].previous_overload = -1;
+    ir.functions[0].result = 2;
+    ir.functions[0].instruction_count = 5;
+
+    emit(@ir, opcode::literal, 2, 0, -1, -1, -1);
+    emit(@ir, opcode::literal, 2, 1, -1, -1, -1);
+    emit(@ir, opcode::construct, vector, 0, 1, -1, -1);
+    emit(@ir, opcode::add, 2, 0, 1, -1, -1);
+    emit(@ir, opcode::ret, 0, 3, -1, -1, -1);
+    if (!verify_ir(ir)) { return 1; }
+
+    ir.functions[0].result = 999;
+    if (verify_ir(ir)) { return 2; }
+    ir.functions[0].result = 2;
+
+    ir.fields[0].type = 999;
+    if (verify_ir(ir)) { return 3; }
+    ir.fields[0].type = vector;
+
+    ir.types[vector].element = 999;
+    if (verify_ir(ir)) { return 4; }
+    ir.types[vector].element = 2;
+
+    ir.instructions[2].c = 0;
+    if (verify_ir(ir)) { return 5; }
+    ir.instructions[2].c = -1;
+
+    ir.instructions[3].a = 2;
+    if (verify_ir(ir)) { return 6; }
+    ir.instructions[3].a = 0;
+
+    ir.instructions[3].type = 4;
+    if (verify_ir(ir)) { return 7; }
+    ir.instructions[3].type = 2;
+
+    ir.instructions[0].type = 999;
+    if (verify_ir(ir)) { return 8; }
+    ir.instructions[0].type = 2;
+
+    ir.functions[0].parameter_count = -1;
+    if (verify_ir(ir)) { return 9; }
+    ir.functions[0].parameter_count = 0;
+
+    ir.types[record].first_field = 2147483647;
+    if (verify_ir(ir)) { return 10; }
+    ir.types[record].first_field = 0;
+
+    ir.instructions[2].b = -1;
+    if (!verify_ir(ir)) { return 11; } // valid scalar splat
+    ir.instructions[2].c = 1;
+    if (verify_ir(ir)) { return 12; } // gap in argument slots
+    ir.instructions[2].b = 1;
+    ir.instructions[2].c = -1;
+
+    ir.instructions[3].operation = opcode::convert;
+    if (!verify_ir(ir)) { return 13; }
+    ir.instructions[3].a = 2;
+    if (verify_ir(ir)) { return 14; } // vector-to-scalar conversion is invalid
+    ir.instructions[3].a = 0;
+
+    ir.instructions[3].operation = opcode::logical_not;
+    if (verify_ir(ir)) { return 15; } // logical not requires bool
+    ir.instructions[3].operation = opcode::maximum;
+    if (!verify_ir(ir)) { return 16; }
+    ir.instructions[3].a = 2;
+    if (verify_ir(ir)) { return 17; }
+    ir.instructions[3].a = 0;
+
+    ir.instructions[3].operation = opcode::less;
+    if (verify_ir(ir)) { return 18; } // comparison result must be bool
+    ir.instructions[3].type = 1;
+    ir.functions[0].result = 1;
+    if (!verify_ir(ir)) { return 19; }
+
+    ir.instructions[3].operation = opcode::add;
+    ir.instructions[3].type = 2;
+    ir.functions[0].result = 2;
+    if (!verify_ir(ir)) { return 20; }
+    return 0;
+}

@@ -3,12 +3,14 @@ include "../source.cb";
 include "../ast/syntax.cb";
 include "../ast/native_types.cb";
 include "../../core/diagnostic.cb";
+include "../../core/typed_pool.cb";
 
 import "../source.cb";
 import "../token.cb";
 import "../ast/syntax.cb";
 import "../ast/native_types.cb";
 import "../../core/diagnostic.cb";
+import "../../core/typed_pool.cb";
 
 export class parser {
     syntax_tree tree;

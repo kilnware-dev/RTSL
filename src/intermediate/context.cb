@@ -5,6 +5,7 @@ include "../frontend/source.cb";
 include "../core/symbol_map.cb";
 include "../core/diagnostic.cb";
 include "../ir/module.cb";
+include "../core/typed_pool.cb";
 
 import "../frontend/ast/syntax.cb";
 import "../frontend/ast/native_types.cb";
@@ -13,15 +14,16 @@ import "../frontend/token.cb";
 import "../core/symbol_map.cb";
 import "../core/diagnostic.cb";
 import "../ir/module.cb";
+import "../core/typed_pool.cb";
 
 export class typed_value {
     i32 type;
     i32 value;
     bool address;
 
-    fn typed_value(mut this) : this.type = -1, this.value = -1 {}
+    fn typed_value() : this.type = -1, this.value = -1 {}
 
-    fn typed_value(mut this, i32 type, i32 value, bool address)
+    fn typed_value(i32 type, i32 value, bool address)
         : this.type = type, this.value = value, this.address = address {}
 }
 
@@ -63,7 +65,7 @@ export class lowering_context {
     i32 vertex;
     i32 fragment;
 
-    fn lowering_context(mut this, source_file& source, syntax_tree& syntax, native_types& natives)
+    fn lowering_context(source_file& source, syntax_tree& syntax, native_types& natives)
         : this.source = source, this.syntax = syntax, this.natives = natives,
           this.current_function = -1, this.vertex = -1, this.fragment = -1 {}
 }

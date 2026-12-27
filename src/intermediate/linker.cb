@@ -1,8 +1,10 @@
 include "../ir/module.cb";
 include "context.cb";
+include "../core/typed_pool.cb";
 
 import "context.cb";
 import "../ir/module.cb";
+import "../core/typed_pool.cb";
 
 fn allocate_interface(mut lowering_context& context, i32 function,
                       interface_direction direction, i32 type) {

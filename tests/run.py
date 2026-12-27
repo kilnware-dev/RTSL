@@ -69,6 +69,13 @@ with tempfile.TemporaryDirectory() as path:
         assert result.returncode == 2, result.stdout + result.stderr
         assert not out.exists()
 
+    # The parser bounds recursive syntax depth, not the source length.
+    # A moderately nested, otherwise valid expression must still compile.
+    nested = path / "nested.rtsl"
+    nested.write_text("fn nested() -> f32 { return " + "(" * 100 + "1.0" + ")" * 100 + "; }")
+    run(nested, out)
+    out.unlink()
+
     invalid = [
         "fn broken() -> f32 { return 1; }",
         "fn broken() -> f32 { f32 x; }",
@@ -80,7 +87,7 @@ with tempfile.TemporaryDirectory() as path:
         "struct A { vec3 x; vec4 x; }",
         "/* unterminated",
         "fn broken() -> f32 { return 1.0e; }",
-        "fn broken() -> f32 { return " + "(" * 100 + "1.0" + ")" * 100 + "; }",
+        "fn broken() -> f32 { return " + "(" * 160 + "1.0" + ")" * 160 + "; }",
         "struct Base { vec3 color; }; struct V : Position { vec3 color; }; "
         "#[stage : vertex] fn main(Base x) -> V { V v; return v; } "
         "#[stage : fragment] fn main(Base x) -> vec4 { return vec4(x.color, 1.0); }",

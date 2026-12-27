@@ -1,8 +1,10 @@
 include "arena_allocator.cb";
 include <clib>;
+include <std>;
 
 import "arena_allocator.cb";
 import <clib>;
+import <std::limits>;
 
 // The serialized IR uses signed 32-bit IDs. Growth is bounded by the ID
 // representation, not a preallocated capacity.
@@ -22,7 +24,7 @@ class typed_pool {
         if (index < 0) {
             clib::abort();
         }
-        return this.storage[(usize)index];
+        return @this.storage[(usize)index];
     }
 
     fn size(this) -> i32 {

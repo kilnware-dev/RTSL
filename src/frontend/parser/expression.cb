@@ -4,6 +4,8 @@ include "../token.cb";
 include "../source.cb";
 include "parser.cb";
 include "type.cb";
+include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
 
 import "parser.cb";
 import "type.cb";
@@ -11,18 +13,20 @@ import "../source.cb";
 import "../token.cb";
 import "../ast/syntax.cb";
 import "../ast/native_types.cb";
+import "../../core/typed_pool.cb";
+import "../../core/diagnostic.cb";
 
 fn precedence(token_kind kind) -> i32 {
     switch (kind) {
-        case token_kind::punc_equalequal:
+        case token_kind::punc_equalequal: fallthrough;
         case token_kind::punc_exclamationequal: return 1;
-        case token_kind::punc_lchevron:
-        case token_kind::punc_rchevron:
-        case token_kind::punc_lchevron_equal:
+        case token_kind::punc_lchevron: fallthrough;
+        case token_kind::punc_rchevron: fallthrough;
+        case token_kind::punc_lchevron_equal: fallthrough;
         case token_kind::punc_rchevron_equal: return 2;
-        case token_kind::punc_plus:
+        case token_kind::punc_plus: fallthrough;
         case token_kind::punc_minus: return 3;
-        case token_kind::punc_star:
+        case token_kind::punc_star: fallthrough;
         case token_kind::punc_slash: return 4;
         default: return 0;
     }
@@ -61,9 +65,9 @@ fn primary(mut parser& state, source_file& source) -> i32 {
     i32 start = state.cursor;
     token current = source.tokens[start];
     switch (current.kind) {
-        case token_kind::integer:
-        case token_kind::floating:
-        case token_kind::kw_true:
+        case token_kind::integer: fallthrough;
+        case token_kind::floating: fallthrough;
+        case token_kind::kw_true: fallthrough;
         case token_kind::kw_false: {
             ++state.cursor;
             return @state.tree.add(syntax_kind::literal, start);

@@ -28,7 +28,7 @@ class trie_match {
 export template<typename value_t>
 class trie {
   public:
-    fn trie(mut this) {
+    fn trie() {
         @this.nodes.append();
         @this.edges.append();
     }

@@ -1,10 +1,12 @@
 include "../../core/symbol_map.cb";
 include "../source.cb";
 include <std>;
+include "../../core/identifier_table.cb";
 
 import "../../core/symbol_map.cb";
 import "../source.cb";
 import <std::string_view>;
+import "../../core/identifier_table.cb";
 
 export enum class native_type_kind : u08 {
     none,

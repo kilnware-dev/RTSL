@@ -4,6 +4,8 @@ include "../source.cb";
 include "parser.cb";
 include "expression.cb";
 include "type.cb";
+include "../../core/typed_pool.cb";
+include "../../core/diagnostic.cb";
 
 import "parser.cb";
 import "expression.cb";
@@ -11,6 +13,8 @@ import "type.cb";
 import "../source.cb";
 import "../token.cb";
 import "../ast/syntax.cb";
+import "../../core/typed_pool.cb";
+import "../../core/diagnostic.cb";
 
 export fn parse_block(mut parser& state, source_file& source) -> i32 {
     if (!enter(@state, source)) {

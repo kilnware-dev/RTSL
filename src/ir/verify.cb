@@ -1,35 +1,246 @@
 include "module.cb";
+include "../core/typed_pool.cb";
 
 import "module.cb";
+import "../core/typed_pool.cb";
 
-// Structural validation of the frontend's v1 output. Semantic operand
-// compatibility is checked during lowering; this pass independently checks
-// references, result categories, field selectors and function boundaries.
+// Verify the typed v1 IR independently of lowering. Validate pools and
+// ranges before using any IDs as selectors, then check every instruction.
+fn valid_type(ir_module& ir, i32 type) -> bool {
+    return type >= 0 && type < ir.types.size();
+}
+
+fn valid_value_type(ir_module& ir, i32 type) -> bool {
+    return valid_type(ir, type) && ir.types[type].kind != type_kind::void_type;
+}
+
+fn valid_range(i32 size, i32 first, i32 count) -> bool {
+    return first >= 0 && first <= size && count >= 0 && count <= size - first;
+}
+
+fn scalar_kind(type_kind kind) -> bool {
+    return kind == type_kind::boolean || kind == type_kind::signed_integer
+        || kind == type_kind::unsigned_integer || kind == type_kind::floating;
+}
+
+fn scalar_type(ir_module& ir, i32 type) -> bool {
+    return valid_type(ir, type) && scalar_kind(ir.types[type].kind);
+}
+
+fn numeric_scalar(ir_module& ir, i32 type) -> bool {
+    return scalar_type(ir, type) && ir.types[type].kind != type_kind::boolean;
+}
+
+fn component_type(ir_module& ir, i32 type) -> i32 {
+    if (scalar_type(ir, type)) {
+        return type;
+    }
+    if (valid_type(ir, type) && ir.types[type].kind == type_kind::vector) {
+        return ir.types[type].element;
+    }
+    return -1;
+}
+
+fn component_count(ir_module& ir, i32 type) -> i32 {
+    if (scalar_type(ir, type)) {
+        return 1;
+    }
+    if (valid_type(ir, type) && ir.types[type].kind == type_kind::vector) {
+        return ir.types[type].width;
+    }
+    return 0;
+}
+
+fn numeric_type(ir_module& ir, i32 type) -> bool {
+    return numeric_scalar(ir, component_type(ir, type));
+}
+
+fn verify_types(ir_module& ir) -> bool {
+    // The frontend reserves these five canonical primitive IDs.
+    if (ir.types.size() < 5
+        || ir.types[0].kind != type_kind::void_type
+        || ir.types[1].kind != type_kind::boolean
+        || ir.types[2].kind != type_kind::signed_integer
+        || ir.types[3].kind != type_kind::unsigned_integer
+        || ir.types[4].kind != type_kind::floating) {
+        return false;
+    }
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& entry = ir.types[index];
+        if (index < 5) {
+            if (entry.element != -1 || entry.width != 0 || entry.base != -1 || entry.field_count != 0) {
+                return false;
+            }
+        } else if (entry.kind == type_kind::vector) {
+            if (!scalar_type(ir, entry.element) || entry.width < 2 || entry.width > 4
+                || entry.base != -1 || entry.field_count != 0) {
+                return false;
+            }
+        } else if (entry.kind == type_kind::matrix) {
+            if (!valid_type(ir, entry.element) || ir.types[entry.element].kind != type_kind::floating
+                || entry.width != 4 || entry.base != -1 || entry.field_count != 0) {
+                return false;
+            }
+        } else if (entry.kind == type_kind::record) {
+            if (entry.element != -1 || entry.width != 0
+                || !valid_range(ir.fields.size(), entry.first_field, entry.field_count)) {
+                return false;
+            }
+            if (entry.base != -1) {
+                if (entry.base < 0 || entry.base >= index || ir.types[entry.base].kind != type_kind::record) {
+                    return false;
+                }
+                ir_type& parent = ir.types[entry.base];
+                // An earlier record has already had its range checked.
+                if (parent.field_count > entry.field_count) {
+                    return false;
+                }
+                for (i32 member = 0; member < parent.field_count; ++member) {
+                    ir_field& inherited = ir.fields[parent.first_field + member];
+                    ir_field& flattened = ir.fields[entry.first_field + member];
+                    if (inherited.name != flattened.name || inherited.type != flattened.type
+                        || inherited.position != flattened.position) {
+                        return false;
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    for (i32 index = 0; index < ir.fields.size(); ++index) {
+        ir_field& field = ir.fields[index];
+        if (!valid_value_type(ir, field.type) || ir.types[field.type].kind == type_kind::record) {
+            return false;
+        }
+        if (field.position) {
+            ir_type& type = ir.types[field.type];
+            if (type.kind != type_kind::vector || type.width != 4
+                || ir.types[type.element].kind != type_kind::floating) {
+                return false;
+            }
+        }
+    }
+    for (i32 index = 0; index < ir.uniforms.size(); ++index) {
+        ir_uniform& uniform = ir.uniforms[index];
+        if (!valid_value_type(ir, uniform.type) || uniform.set < 0 || uniform.binding < 0) {
+            return false;
+        }
+    }
+    for (i32 index = 0; index < ir.locals.size(); ++index) {
+        if (!valid_value_type(ir, ir.locals[index].type)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 fn address_opcode(opcode operation) -> bool {
     return operation == opcode::local_address || operation == opcode::member_address;
 }
 
 fn earlier(ir_module& ir, ir_function& owner, i32 current, i32 index, bool address) -> bool {
-    if (index < owner.first_instruction || index >= current) {
+    if (index < 0 || index >= ir.instructions.size() || index < owner.first_instruction || index >= current) {
         return false;
     }
     ir_instruction& instruction = ir.instructions[index];
-    return ir.types[instruction.type].kind != type_kind::void_type && address_opcode(instruction.operation) == address;
+    return valid_value_type(ir, instruction.type) && address_opcode(instruction.operation) == address;
 }
 
 fn branch_target(ir_function& owner, i32 index) -> bool {
     return index >= owner.first_instruction && index < owner.first_instruction + owner.instruction_count;
 }
 
+fn verify_construct(ir_module& ir, ir_function& owner, i32 index, ir_instruction& instruction) -> bool {
+    ir_type& result = ir.types[instruction.type];
+    if (result.kind != type_kind::vector) {
+        return false;
+    }
+    i32[4] arguments;
+    arguments[0] = instruction.a;
+    arguments[1] = instruction.b;
+    arguments[2] = instruction.c;
+    arguments[3] = instruction.d;
+    i32 count = 0;
+    i32 components = 0;
+    bool ended = false;
+    for (i32 argument = 0; argument < 4; ++argument) {
+        i32 value = arguments[argument];
+        if (value == -1) {
+            ended = true;
+        } else {
+            if (ended || !earlier(ir, owner, index, value, false)) {
+                return false;
+            }
+            i32 type = ir.instructions[value].type;
+            if (component_type(ir, type) != result.element) {
+                return false;
+            }
+            ++count;
+            components += component_count(ir, type);
+        }
+    }
+    return count > 0 && (components == result.width || (count == 1 && components == 1));
+}
+
+fn verify_binary(ir_module& ir, ir_function& owner, i32 index, ir_instruction& instruction) -> bool {
+    if (!earlier(ir, owner, index, instruction.a, false) || !earlier(ir, owner, index, instruction.b, false)) {
+        return false;
+    }
+    i32 left = ir.instructions[instruction.a].type;
+    i32 right = ir.instructions[instruction.b].type;
+    i32 result = instruction.type;
+    opcode operation = instruction.operation;
+    if (operation == opcode::equal || operation == opcode::not_equal
+        || operation == opcode::less || operation == opcode::less_equal
+        || operation == opcode::greater || operation == opcode::greater_equal) {
+        return left == right && ir.types[result].kind == type_kind::boolean
+            && (numeric_scalar(ir, left) || (ir.types[left].kind == type_kind::boolean
+                && (operation == opcode::equal || operation == opcode::not_equal)));
+    }
+    if (operation == opcode::dot) {
+        return left == right && ir.types[left].kind == type_kind::vector
+            && ir.types[ir.types[left].element].kind == type_kind::floating
+            && ir.types[result].kind == type_kind::floating;
+    }
+    if (operation == opcode::maximum) {
+        return left == right && result == left && numeric_type(ir, left);
+    }
+    if (operation != opcode::add && operation != opcode::subtract
+        && operation != opcode::multiply && operation != opcode::divide) {
+        return false;
+    }
+    if (left == right && result == left && numeric_type(ir, left)) {
+        return true;
+    }
+    if (operation != opcode::multiply && operation != opcode::divide) {
+        return false;
+    }
+    ir_type& lhs = ir.types[left];
+    ir_type& rhs = ir.types[right];
+    if (lhs.kind == type_kind::vector && lhs.element == right
+        && numeric_scalar(ir, right) && result == left) {
+        return true;
+    }
+    if (operation != opcode::multiply || rhs.kind != type_kind::vector || result != right) {
+        return false;
+    }
+    return (numeric_scalar(ir, left) && rhs.element == left)
+        || (lhs.kind == type_kind::matrix && lhs.element == rhs.element && lhs.width == rhs.width
+            && ir.types[lhs.element].kind == type_kind::floating);
+}
+
 fn verify_instruction(ir_module& ir, ir_function& owner, i32 index, i32 function) -> bool {
     ir_instruction& instruction = ir.instructions[index];
-    if (instruction.type < 0 || instruction.type >= ir.types.size()) {
+    if (!valid_type(ir, instruction.type)) {
         return false;
     }
     opcode operation = instruction.operation;
-    if (operation == opcode::literal || operation == opcode::zero) {
-        return ir.types[instruction.type].kind != type_kind::void_type;
+    if (operation == opcode::literal) {
+        return scalar_type(ir, instruction.type) && instruction.a >= 0;
+    }
+    if (operation == opcode::zero) {
+        return valid_value_type(ir, instruction.type);
     }
     if (operation == opcode::local_address) {
         return instruction.a >= owner.first_local && instruction.a < owner.first_local + owner.local_count
@@ -99,57 +310,49 @@ fn verify_instruction(ir_module& ir, ir_function& owner, i32 index, i32 function
         return true;
     }
     if (operation == opcode::construct) {
-        if (ir.types[instruction.type].kind != type_kind::vector || !earlier(ir, owner, index, instruction.a, false)) {
-            return false;
-        }
-        i32[3] arguments;
-        arguments[0] = instruction.b;
-        arguments[1] = instruction.c;
-        arguments[2] = instruction.d;
-        bool ended = false;
-        for (i32 argument = 0; argument < 3; ++argument) {
-            if (arguments[argument] == -1) {
-                ended = true;
-            } else if (ended || !earlier(ir, owner, index, arguments[argument], false)) {
-                return false;
-            }
-        }
-        return true;
+        return verify_construct(ir, owner, index, instruction);
     }
     if (operation == opcode::convert || operation == opcode::negate || operation == opcode::logical_not) {
-        return ir.types[instruction.type].kind != type_kind::void_type && earlier(ir, owner, index, instruction.a, false);
+        if (!earlier(ir, owner, index, instruction.a, false)) {
+            return false;
+        }
+        i32 operand = ir.instructions[instruction.a].type;
+        if (operation == opcode::convert) {
+            return scalar_type(ir, operand) && scalar_type(ir, instruction.type);
+        }
+        if (operand != instruction.type) {
+            return false;
+        }
+        if (operation == opcode::negate) {
+            return numeric_type(ir, operand);
+        }
+        return ir.types[operand].kind == type_kind::boolean;
     }
-    switch (operation) {
-        case opcode::add:
-        case opcode::subtract:
-        case opcode::multiply:
-        case opcode::divide:
-        case opcode::equal:
-        case opcode::not_equal:
-        case opcode::less:
-        case opcode::less_equal:
-        case opcode::greater:
-        case opcode::greater_equal:
-        case opcode::dot:
-        case opcode::maximum:
-            return ir.types[instruction.type].kind != type_kind::void_type
-                && earlier(ir, owner, index, instruction.a, false)
-                && earlier(ir, owner, index, instruction.b, false);
-        default: return false;
-    }
+    return verify_binary(ir, owner, index, instruction);
 }
 
 export fn verify_ir(ir_module& ir) -> bool {
+    if (!verify_types(ir)) {
+        return false;
+    }
     i32 next_instruction = 0;
     i32 next_local = 0;
     for (i32 function = 0; function < ir.functions.size(); ++function) {
         ir_function& owner = ir.functions[function];
         if (owner.first_instruction != next_instruction || owner.first_local != next_local
-            || owner.instruction_count <= 0 || owner.local_count < owner.parameter_count
-            || owner.instruction_count > ir.instructions.size() - next_instruction
-            || owner.local_count > ir.locals.size() - next_local) {
+            || owner.instruction_count <= 0 || owner.parameter_count < 0 || owner.local_count < owner.parameter_count
+            || !valid_range(ir.instructions.size(), owner.first_instruction, owner.instruction_count)
+            || !valid_range(ir.locals.size(), owner.first_local, owner.local_count)
+            || !valid_type(ir, owner.result)
+            || (owner.stage != shader_stage::helper && owner.stage != shader_stage::vertex
+                && owner.stage != shader_stage::fragment)) {
+            return false;
+        }
+        for (i32 local = 0; local < owner.local_count; ++local) {
+            if (ir.locals[owner.first_local + local].parameter != (local < owner.parameter_count)) {
                 return false;
             }
+        }
         next_instruction += owner.instruction_count;
         next_local += owner.local_count;
         if (ir.instructions[next_instruction - 1].operation != opcode::ret) {

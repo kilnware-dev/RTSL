@@ -10,7 +10,7 @@ export class lexer_tables {
     trie<token_kind> keywords;
     trie<token_kind> punctuators;
 
-    fn lexer_tables(mut this) {
+    fn lexer_tables() {
         @this.keywords.insert(std::string_view("class"), token_kind::kw_class);
         @this.keywords.insert(std::string_view("struct"), token_kind::kw_struct);
         @this.keywords.insert(std::string_view("fn"), token_kind::kw_fn);

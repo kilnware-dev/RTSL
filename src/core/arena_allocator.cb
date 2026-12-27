@@ -11,49 +11,55 @@ export fn allocate_storage(usize size, usize alignment) -> mut void* {
     std::malloc(size, alignment) ?? {
         case mut void* value: {
             storage = value;
+            yield;
         }
         case std::allocation_failure: {
             clib::abort();
+            yield;
         }
     };
     return storage;
 }
 
+meta const usize arena_block_size = 256;
+
 // Typed arena: constructed objects have stable addresses until reset.
 export template<typename element_t>
 class arena_allocator {
   public:
-    fn arena_allocator(mut this) {}
-    fn arena_allocator(mut this, arena_allocator& other) = delete;
+    fn arena_allocator() {}
+    delete fn arena_allocator(arena_allocator& other);
 
-    fn ~arena_allocator(this) {
+    fn ~arena_allocator() {
         @this.reset();
     }
 
     fn append(mut this) -> mut element_t& {
-        usize offset = this.length % block_size;
+        usize offset = this.length % arena_block_size;
         if (offset == 0) {
             mut element_t* block = (mut element_t*)allocate_storage(
-                block_size * #sizeof(element_t), #alignof(element_t));
+                arena_block_size * #sizeof(element_t), #alignof(element_t));
             @this.blocks.push_back(block) ?? {
-                case void: {}
+                case void: yield;
                 default: {
                     std::free(block);
                     clib::abort();
+                    yield;
                 }
             };
         }
-        mut element_t* block = this.blocks.data()[this.length / block_size];
+        mut element_t* block = this.blocks.data()[this.length / arena_block_size];
         mut element_t& value = new element_t() @ (block + offset);
         ++this.length;
-        return value;
+        return @value;
     }
 
     fn operator[](auto this, usize index) -> auto(this) element_t& {
         if (index >= this.length) {
             clib::abort();
         }
-        return this.blocks.data()[index / block_size][index % block_size];
+        mut element_t* block = this.blocks.data()[index / arena_block_size];
+        return @block[index % arena_block_size];
     }
 
     fn size(this) -> usize {
@@ -63,8 +69,8 @@ class arena_allocator {
     fn reset(mut this) {
         while (this.length != 0) {
             --this.length;
-            mut element_t* block = this.blocks.data()[this.length / block_size];
-            discard $block[this.length % block_size];
+            mut element_t* block = this.blocks.data()[this.length / arena_block_size];
+            discard $block[this.length % arena_block_size];
         }
         for (usize index = 0; index < this.blocks.size(); ++index) {
             std::free(this.blocks.data()[index]);
@@ -73,7 +79,6 @@ class arena_allocator {
     }
 
   private:
-    shared const usize block_size = 256;
     std::vector<mut element_t*> blocks;
     usize length;
 }
