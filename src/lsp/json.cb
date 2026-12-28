@@ -4,6 +4,7 @@ include <clib>;
 
 import "../core/typed_pool.cb";
 import <std::string>;
+import <std::error>;
 import <clib>;
 
 export fn json_append(mut std::string& output, std::string_view text) {
