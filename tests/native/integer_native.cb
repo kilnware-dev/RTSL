@@ -1,0 +1,86 @@
+include <std>;
+include <rtsl_native>;
+include <rtsl_llvm_bridge>;
+include "parity_input.cb";
+include "integer_input.cb";
+
+import <std::string>;
+import <std::string_view>;
+import <rtsl_native>;
+import <rtsl_llvm_bridge>;
+import "parity_input.cb";
+import "integer_input.cb";
+
+fn run_stage(std::string_view artifact,
+    std::string_view data,
+    usize stage,
+    mut usize& cursor)
+    -> i32 {
+    compiled_shader shader = compiled_shader::compile(artifact, integer_stage_name(stage), native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        case native_error error: return 10 + (i32)error;
+    };
+    if (shader.input_words() != 10 || shader.output_words() != 4 || shader.uniform_words() != 0) { return 20; }
+    u32 count = integer_word(data, stage);
+    for (u32 index = 0; index < count; ++index) {
+        u32 budget = integer_word(data, cursor++);
+        u32[10] input;
+        for (usize lane = 0; lane < 10; ++lane) {
+            input[lane] = integer_word(data, cursor++);
+        }
+        u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
+        shader.invoke(&input[0], 10, &output[0], 4, nullptr, 0, budget) ?? {
+            case void:
+                emit_probe(0, 0, 0, 0, &output[0]);
+                yield;
+            case native_execution_failure failure:
+                u32 code = 4;
+                if (failure.error == native_execution_error::unavailable_value) { code = 5; }
+                else if (failure.error == native_execution_error::unavailable_uniform) { code = 6; }
+                else if (failure.error == native_execution_error::signed_overflow) { code = 7; }
+                else if (failure.error == native_execution_error::integer_divide_by_zero) { code = 8; }
+                emit_probe(code, failure.function, failure.instruction, failure.steps, &output[0]);
+                yield;
+            default: return 21;
+        };
+    }
+    return 0;
+}
+
+fn rejects(std::string_view artifact,
+    std::string_view entry,
+    native_stage stage,
+    native_error expected)
+    -> bool {
+    return compiled_shader::compile(artifact, entry, stage) ?? {
+        case native_error error: yield error == expected;
+        default: yield false;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 5) { return 100; }
+    std::string artifact = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
+    std::string data = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
+    std::string boundaries = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
+    std::string unsigned_literal = read_file(argv[4]) ?? { case std::string value: yield $value; default: return 104; };
+    std::string_view cases(data);
+    if (!integer_cases_valid(cases)) { return 105; }
+    u64 compilations = rtsl_llvm_test_compilations();
+    u64 destructions = rtsl_llvm_test_destructions();
+    usize cursor = integer_stages;
+    for (usize stage = 0; stage < integer_stages; ++stage) {
+        i32 result = run_stage(std::string_view(artifact), cases, stage, @cursor);
+        if (result != 0) { return result; }
+    }
+    if (!rejects(std::string_view(boundaries), "bool_input", native_stage::fragment, native_error::unsupported) ||
+        !rejects(std::string_view(boundaries), "integer_output", native_stage::vertex, native_error::unsupported) ||
+        !rejects(std::string_view(unsigned_literal), "main", native_stage::fragment, native_error::invalid_artifact)) {
+        return 106;
+    }
+    if (rtsl_llvm_test_compilations() != compilations + (u64)integer_stages ||
+        rtsl_llvm_test_destructions() != destructions + (u64)integer_stages) {
+        return 107;
+    }
+    return 0;
+}

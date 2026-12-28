@@ -19,6 +19,14 @@ targets:
     entry: reference_parity.cb
     source-paths:
       - ../../../Rutile
+  integer-native-tests:
+    type: executable
+    entry: integer_native.cb
+  integer-reference-tests:
+    type: executable
+    entry: integer_reference.cb
+    source-paths:
+      - ../../../Rutile
   rtsl_llvm_bridge:
     type: library-interface
     entry: ../../native/llvm/interface.cb

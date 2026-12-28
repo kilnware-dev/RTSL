@@ -41,15 +41,19 @@ def inst(op, type_, a=NONE, b=NONE, c=NONE, d=NONE, bits=0):
     return [op, type_, a, b, c, d, bits]
 
 
-def closure(frames, uniform=False):
+def closure(frames, uniform=False, type_rows=None, field_types=None):
     # row: canonical id, stage, first local, parameter count, local types,
     # first instruction, result type, instruction rows
-    data = [2, 0, frames[-1][0], len(types), 1, len(frames),
+    if type_rows is None:
+        type_rows = types
+    if field_types is None:
+        field_types = [4]
+    data = [2, 0, frames[-1][0], len(type_rows), len(field_types), len(frames),
             sum(len(f[4]) for f in frames), int(uniform),
             sum(len(f[7]) for f in frames), 0]
-    for row in types:
+    for row in type_rows:
         data.extend(row)
-    data.append(4)
+    data.extend(field_types)
     for fid, stage, first_local, params, locals_, first_pc, result, code in frames:
         data += [fid, stage, first_local, params, len(locals_), first_pc, len(code), result]
     for f in frames:
@@ -352,3 +356,79 @@ for candidate in bad_helpers:
     handle, status, _ = create(candidate)
     assert not handle and status == 1, (status, len(candidate))
 print("RTSL private v2 helper DAG, shared fuel, frame reset, uniform and hostile closure tests passed")
+
+# Integer inputs are raw words at the proof boundary. Signed literal -1
+# stays exact and min/-1 must report i32 overflow, never execute unsafe i32
+# division. The successful integer result is used only internally.
+def integer_plan(code, field=2):
+    return closure([(F, 302, L, 1, [6], P, 5, code)], field_types=[field])
+
+
+signed_load = [
+    inst(203, 6, L),
+    inst(204, 2, P, 0),
+    inst(206, 2, P + 1),
+]
+signed_division = signed_load + [
+    inst(201, 2, bits=0xffffffff),
+    inst(216, 2, P + 2, P + 3),
+    inst(201, 4, bits=0x3f800000),
+    inst(209, 5, P + 5),
+    inst(225, 0, P + 6),
+]
+handle, status, layout = create(integer_plan(signed_division))
+assert handle and status == 0 and layout == [1, 4, 0]
+try:
+    assert run(handle, 0x80000000, 64) == (7, [0x55aa55aa] * 4, [F, P + 4, 5])
+    assert run(handle, 0x80000000, 4) == (4, [0x55aa55aa] * 4, [F, P + 4, 4])
+    assert run(handle, 3, 64) == (0, [0x3f800000] * 4, [F, P + 7, 8])
+finally:
+    destroy(handle)
+
+unsigned_load = [
+    inst(203, 6, L),
+    inst(204, 3, P, 0),
+    inst(206, 3, P + 1),
+]
+unsigned_division = unsigned_load + [
+    inst(202, 3),
+    inst(216, 3, P + 2, P + 3),
+    inst(201, 4, bits=0x3f800000),
+    inst(209, 5, P + 5),
+    inst(225, 0, P + 6),
+]
+handle, status, _ = create(integer_plan(unsigned_division, 3))
+assert handle and status == 0
+try:
+    assert run(handle, 0xffffffff, 64) == (8, [0x55aa55aa] * 4, [F, P + 4, 5])
+finally:
+    destroy(handle)
+
+# No unsigned literal extension, bool boundary, integer stage output,
+# mixed signedness arithmetic, or integer dot through private plan.
+integer_types = types + [[105, 2, 2, 0, 0], [105, 4, 2, 0, 0]]
+mixed_types = [row.copy() for row in types]
+mixed_types[6][4] = 2
+mixed = [
+    inst(203, 6, L), inst(204, 2, P, 0), inst(206, 2, P + 1),
+    inst(204, 3, P, 1), inst(206, 3, P + 3), inst(213, 2, P + 2, P + 4),
+    inst(201, 4, bits=0), inst(209, 5, P + 6), inst(225, 0, P + 7),
+]
+bad_integer = [
+    integer_plan([
+        inst(201, 3, bits=1), inst(201, 4, bits=0), inst(209, 5, P + 1),
+        inst(225, 0, P + 2)], 3),
+    integer_plan([
+        inst(201, 4, bits=0), inst(209, 5, P), inst(225, 0, P + 1)], 1),
+    closure([(F, 302, L, 1, [6], P, 9, signed_load + [
+        inst(209, 9, P + 2), inst(225, 0, P + 3)])], type_rows=integer_types, field_types=[2]),
+    closure([(F, 302, L, 1, [6], P, 5, mixed)], type_rows=mixed_types, field_types=[2, 3]),
+    closure([(F, 302, L, 1, [6], P, 5, [
+        inst(203, 6, L), inst(204, 8, P, 0), inst(206, 8, P + 1),
+        inst(227, 4, P + 2, P + 2), inst(209, 5, P + 3), inst(225, 0, P + 4),
+    ])], type_rows=integer_types, field_types=[8]),
+]
+for candidate in bad_integer:
+    handle, status, _ = create(candidate)
+    assert not handle and status == 1, (status, candidate)
+print("RTSL private native integer guards, raw typed words and hostile boundary tests passed")

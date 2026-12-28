@@ -1,0 +1,113 @@
+include <std>;
+include "backends/rt-software/interpreter/reader.cb";
+include "backends/rt-software/interpreter/invocation.cb";
+include "parity_input.cb";
+include "integer_input.cb";
+
+import <std::bytes>;
+import <std::vector>;
+import <std::error>;
+import <std::string>;
+import <std::string_view>;
+import "backends/rt-software/interpreter/reader.cb";
+import "backends/rt-software/interpreter/module.cb";
+import "backends/rt-software/interpreter/invocation.cb";
+import "parity_input.cb";
+import "integer_input.cb";
+
+fn run_stage(ir_module& program,
+    std::string_view data,
+    usize stage,
+    mut usize& cursor)
+    -> i32 {
+    i32 selected = -1;
+    for (usize index = 0; index < program.functions.size(); ++index) {
+        ir_function& definition = program.functions.data()[index];
+        if (definition.stage == 2 && program.spelling(definition.name) == integer_stage_name(stage)) {
+            selected = (i32)index;
+        }
+    }
+    if (selected < 0) { return 20; }
+    i32 first = program.functions.data()[(usize)selected].first_local;
+    i32 input_type = program.locals.data()[(usize)first].type;
+    ir_type& record = program.types.data()[(usize)input_type];
+    if (record.kind != ir_type_kind::record || record.components != 10 || record.field_count != 7) { return 27; }
+    for (i32 field = 0; field < record.field_count; ++field) {
+        i32 id = program.fields.data()[(usize)(record.first_field + field)].type;
+        ir_type& type = program.types.data()[(usize)id];
+        ir_type_kind expected = ir_type_kind::unsigned_integer;
+        if (field == 0 || integer_signed(stage, 1)) { expected = ir_type_kind::signed_integer; }
+        if (field < 4) {
+            if (type.kind != expected || type.components != 1) { return 28; }
+        } else {
+            if (type.kind != ir_type_kind::vector || type.width != 2 ||
+                program.types.data()[(usize)type.element].kind != expected) { return 29; }
+        }
+    }
+    u32 count = integer_word(data, stage);
+    for (u32 index = 0; index < count; ++index) {
+        u32 budget = integer_word(data, cursor++);
+        ir_component[10] input;
+        for (usize lane = 0; lane < 10; ++lane) {
+            u32 word = integer_word(data, cursor++);
+            if (integer_signed(stage, lane)) {
+                std::bytes::copy(&input[lane].signed_integer, &word, 4);
+            } else {
+                input[lane].unsigned_integer = word;
+            }
+        }
+        ir_invocation invocation = begin_invocation(program, selected) ?? { default: return 21; };
+        set_parameter(@invocation, 0, program.locals.data()[(usize)first].type, &input[0], 10) ?? {
+            default: return 22;
+        };
+        u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
+        u32 steps;
+        bool failed;
+        while (steps < budget && !invocation.complete && !failed) {
+            ++steps;
+            step(@invocation) ?? {
+                case void: yield;
+                case execution_failure failure:
+                    u32 code = 5;
+                    if (failure.reason == "unavailable uniform") { code = 6; }
+                    else if (failure.reason == "signed arithmetic overflow") { code = 7; }
+                    else if (failure.reason == "integer division by zero") { code = 8; }
+                    else if (!(failure.reason == "unavailable operand")) { return 23; }
+                    emit_probe(code, (u32)failure.function, (u32)failure.instruction, steps, &output[0]);
+                    failed = true;
+                    yield;
+                default: return 24;
+            };
+        }
+        if (failed) { continue; }
+        if (!invocation.complete) {
+            emit_probe(4, (u32)invocation.function_id, (u32)invocation.next_instruction, steps, &output[0]);
+            continue;
+        }
+        ir_value_view result = inspect_result(invocation) ?? {
+            case ir_value_view value: yield value;
+            default: return 25;
+        };
+        if (result.count != 4) { return 26; }
+        for (usize lane = 0; lane < 4; ++lane) {
+            output[lane] = float_bits(result.data[lane].floating);
+        }
+        emit_probe(0, 0, 0, 0, &output[0]);
+    }
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 3) { return 100; }
+    std::string artifact = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
+    std::string data = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
+    ir_module program = read_ir(std::string_view(artifact)) ?? { default: return 103; };
+    std::string_view cases(data);
+    if (!integer_cases_valid(cases)) { return 104; }
+    usize cursor = integer_stages;
+    for (usize stage = 0; stage < integer_stages; ++stage) {
+        i32 result = run_stage(program, cases, stage, @cursor);
+        if (result != 0) { return result; }
+    }
+    return 0;
+}

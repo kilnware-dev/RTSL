@@ -1,6 +1,7 @@
 #include "plan.hpp"
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
 #include <llvm/IR/Verifier.h>
 #include <algorithm>
 #include <array>
@@ -715,6 +716,15 @@ bool audit(const Plan& p, const llvm::Module& module,
         for (size_t child : p.frames[index].calls) { ++remaining[child]; }
         for (const auto& block : *fn) {
             for (const auto& instruction : block) {
+                if (const auto* arithmetic = llvm::dyn_cast<llvm::OverflowingBinaryOperator>(&instruction)) {
+                    if (arithmetic->hasNoSignedWrap() || arithmetic->hasNoUnsignedWrap()) { return false; }
+                }
+                if (const auto* exact = llvm::dyn_cast<llvm::PossiblyExactOperator>(&instruction)) {
+                    if (exact->isExact()) { return false; }
+                }
+                if (const auto* fp = llvm::dyn_cast<llvm::FPMathOperator>(&instruction)) {
+                    if (fp->getFastMathFlags().any()) { return false; }
+                }
                 if (const auto* call_site = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
                     const auto* target = call_site->getCalledFunction();
                     auto found = std::find(functions.begin(), functions.end(), target);

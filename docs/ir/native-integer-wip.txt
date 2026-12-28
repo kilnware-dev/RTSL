@@ -26,3 +26,19 @@ original reference order. No checked integer renderer integration.
 The source is unbuilt, and the planned hostile/arithmetic fixtures and
 full regressions still need to be added and run. Shared LLVM/Crucible
 rebuild only after staged source/tests ready, no active ref until review.
+
+Second unbuilt recovery checkpoint: batched fixtures and audit
+--------------------------------------------------------------
+
+The initial core source is retained unchanged except for explicit generated
+LLVM audit checks that reject no-signed/unsigned-wrap, exact division and
+fast-math assumptions. The complete planned test sources now exist:
+integer.rtsl (seven typed-input stages), integer-boundaries.rtsl (excluded
+bool input/integer output), unsigned-literal.rtslir (canonical reader
+rejection), two independently compiled native/reference harnesses with
+fixed raw word fixture input, integer_checks.py independently expected
+scalar/vector/loop/child failures and exact PC/fuel/sentinel comparisons,
+private native plan guard/malformed boundary tests. No test has yet run
+on this recovery batch; next step is one grouped native and compiler
+build using coordinated shared toolchain, then exact focused and full
+verification. No renderer/main/language parser changes.

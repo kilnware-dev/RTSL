@@ -1,0 +1,41 @@
+include <std>;
+import <std::string_view>;
+
+export meta const usize integer_stages = 7;
+
+export fn integer_stage_name(usize stage) -> std::string_view {
+    switch (stage) {
+        case 0: return "signed_arithmetic";
+        case 1: return "unsigned_arithmetic";
+        case 2: return "signed_vector";
+        case 3: return "unsigned_vector";
+        case 4: return "signed_order";
+        case 5: return "unsigned_order";
+        default: return "signed_sum";
+    }
+}
+
+export fn integer_signed(usize stage, usize lane) -> bool {
+    return lane == 0 || stage % 2 == 0;
+}
+
+// Fixed little-endian fixture layout: one count for each stage, followed
+// by (budget, ten input words) rows in stage order.
+export fn integer_word(std::string_view data, usize index) -> u32 {
+    u32 value;
+    for (usize byte = 0; byte < 4; ++byte) {
+        value |= (u32)(u08)data.data()[index * 4 + byte] << (u32)(byte * 8);
+    }
+    return value;
+}
+
+export fn integer_cases_valid(std::string_view data) -> bool {
+    if (data.size() < integer_stages * 4) { return false; }
+    usize total;
+    for (usize stage = 0; stage < integer_stages; ++stage) {
+        u32 count = integer_word(data, stage);
+        if (count == 0 || count > 1024) { return false; }
+        total += (usize)count;
+    }
+    return data.size() == (integer_stages + total * 11) * 4;
+}
