@@ -1,0 +1,496 @@
+#include "plan.hpp"
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <vector>
+
+namespace rtsl_native {
+namespace {
+constexpr uint32_t none = UINT32_MAX;
+constexpr uint32_t word_limit = 4096;
+constexpr uint32_t boundary_limit = 64;
+enum Type : uint32_t {
+    t_void = 100, t_bool = 101, t_i32 = 102, t_u32 = 103, t_f32 = 104,
+    t_vector = 105, t_matrix = 106, t_record = 107
+};
+enum Op : uint32_t {
+    literal = 201, zero = 202, local_address = 203, member_address = 204, uniform_value = 205,
+    load = 206, store = 207, extract = 208, construct = 209, negate = 211, logical_not = 212,
+    add = 213, subtract = 214, multiply = 215, divide = 216, equal = 217, not_equal = 218,
+    less = 219, less_equal = 220, greater = 221, greater_equal = 222, branch = 223,
+    branch_false = 224, ret = 225, dot = 227, maximum = 228
+};
+struct TypeRow {
+    uint32_t kind, width, element, first, fields;
+    uint32_t words{};
+    bool float_boundary{};
+    bool supported{};
+};
+struct Slot {
+    uint32_t type{}, offset{}, words{};
+    bool address{};
+    bool value{};
+};
+struct Inst {
+    uint32_t op, type, a, b, c, d, literal_word;
+};
+struct Plan {
+    std::vector<TypeRow> types;
+    std::vector<uint32_t> fields;
+    std::vector<Slot> locals, slots;
+    std::vector<Inst> instructions;
+    uint32_t function{}, first_local{}, first_pc{}, result{}, uniform_type{none}, storage{};
+    Layout layout{};
+
+    bool type_id(uint32_t type) const { return type < types.size(); }
+    bool supported(uint32_t type) const { return type_id(type) && types[type].supported; }
+    bool scalar(uint32_t type) const {
+        return type_id(type) && types[type].kind >= t_bool && types[type].kind <= t_f32;
+    }
+    bool floats(uint32_t type) const {
+        return type_id(type) && (types[type].kind == t_f32 ||
+            (types[type].kind == t_vector && types[types[type].element].kind == t_f32));
+    }
+    bool reserve(uint32_t type, Slot& slot) {
+        if (!supported(type) || types[type].words == 0 || types[type].words > word_limit - storage) { return false; }
+        slot = {type, storage, types[type].words, false, true};
+        storage += slot.words;
+        return true;
+    }
+    bool within(uint32_t first, uint32_t count, size_t total) const {
+        return first <= total && count <= total - first;
+    }
+    bool member(uint32_t type, uint32_t member_index, uint32_t& result_type, uint32_t& offset) const {
+        const auto& base = types[type];
+        offset = 0;
+        if (base.kind == t_vector && member_index < base.width) {
+            result_type = base.element;
+            offset = member_index;
+            return true;
+        }
+        if (base.kind != t_record || member_index >= base.fields) { return false; }
+        result_type = fields[base.first + member_index];
+        for (uint32_t i = 0; i < member_index; ++i) { offset += types[fields[base.first + i]].words; }
+        return true;
+    }
+    bool earlier(uint32_t id, size_t pc, bool address) const {
+        return id >= first_pc && id - first_pc < pc &&
+            slots[id - first_pc].value && slots[id - first_pc].address == address;
+    }
+    const Slot& at(uint32_t id) const { return slots[id - first_pc]; }
+    bool target(uint32_t id) const { return id >= first_pc && id - first_pc < instructions.size(); }
+
+    // Reject malformed counts and exact total sizes before allocating any table.
+    bool read(const uint32_t* words, size_t count) {
+        if (!words || count < 10 || count > 262144 || words[0] != 1 || words[1] != count ||
+            words[2] >= 1024 || words[3] < 5 || words[3] > 1024 || words[4] > 4096 ||
+            words[5] != 1 || words[6] == 0 || words[6] > 1024 || words[7] > 1 ||
+            words[8] == 0 || words[8] > 1024 || words[9] != 0) { return false; }
+        const size_t total = 10 + size_t(words[3]) * 5 + words[4] + 7 + words[6] + words[7] + size_t(words[8]) * 7;
+        if (total != count) { return false; }
+        function = words[2];
+        size_t cursor = 10;
+        types.resize(words[3]);
+        fields.resize(words[4]);
+        for (auto& type : types) {
+            type = {words[cursor], words[cursor + 1], words[cursor + 2], words[cursor + 3], words[cursor + 4]};
+            cursor += 5;
+        }
+        for (auto& field : fields) { field = words[cursor++]; }
+        // All canonical type and field rows validated, even if not selected.
+        for (size_t i = 0; i < types.size(); ++i) {
+            auto& t = types[i];
+            if (i < 5) {
+                if (t.kind != t_void + i || t.width != 0 || t.element != none || t.fields != 0) { return false; }
+                t.words = i == 0 ? 0 : 1;
+                t.supported = t.kind == t_bool || t.kind == t_f32;
+                t.float_boundary = t.kind == t_f32;
+            } else if (t.kind == t_vector || t.kind == t_matrix) {
+                if (!scalar(t.element) || t.fields != 0 || t.width < 2 || t.width > 4) { return false; }
+                if (t.kind == t_matrix && (types[t.element].kind != t_f32 || t.width != 4)) { return false; }
+                t.words = t.kind == t_matrix ? 16 : t.width;
+                t.supported = types[t.element].kind == t_f32;
+                t.float_boundary = t.kind == t_vector && t.supported;
+            } else if (t.kind == t_record) {
+                if (t.element != none || t.width != 0 || !within(t.first, t.fields, fields.size())) { return false; }
+            } else { return false; }
+        }
+        for (auto field : fields) {
+            if (!type_id(field) || types[field].kind == t_void || types[field].kind == t_record) { return false; }
+        }
+        for (auto& t : types) {
+            if (t.kind != t_record) { continue; }
+            t.supported = true;
+            t.float_boundary = true;
+            for (uint32_t i = 0; i < t.fields; ++i) {
+                const auto& field = types[fields[t.first + i]];
+                if (field.words > boundary_limit - t.words) { return false; }
+                t.words += field.words;
+                t.supported &= field.supported;
+                t.float_boundary &= field.float_boundary;
+            }
+        }
+        if (words[cursor] != function || words[cursor + 2] != 1 || words[cursor + 3] != words[6] ||
+            words[cursor + 5] != words[8]) { return false; }
+        first_local = words[cursor + 1];
+        first_pc = words[cursor + 4];
+        result = words[cursor + 6];
+        cursor += 7;
+        // Canonical source identities must not wrap or exceed signed PC/ID.
+        if (first_local > INT32_MAX - words[6] || first_pc > INT32_MAX - words[8] ||
+            !supported(result) || !types[result].float_boundary || types[result].words == 0) { return false; }
+        locals.resize(words[6]);
+        for (auto& slot : locals) {
+            if (!reserve(words[cursor++], slot)) { return false; }
+        }
+        if (types[locals.front().type].kind != t_record || !types[locals.front().type].float_boundary) { return false; }
+        layout.inputs = locals.front().words;
+        layout.outputs = types[result].words;
+        if (words[7] != 0) {
+            uniform_type = words[cursor++];
+            if (!type_id(uniform_type) || types[uniform_type].kind != t_matrix) { return false; }
+            layout.uniforms = 16;
+        }
+        instructions.resize(words[8]);
+        slots.resize(words[8]);
+        for (auto& i : instructions) {
+            i = {words[cursor], words[cursor + 1], words[cursor + 2], words[cursor + 3],
+                words[cursor + 4], words[cursor + 5], words[cursor + 6]};
+            cursor += 7;
+        }
+        if (instructions.back().op != ret) { return false; }
+        bool uniform_read = false;
+        for (size_t pc = 0; pc < instructions.size(); ++pc) {
+            const auto& i = instructions[pc];
+            auto& out = slots[pc];
+            if (!type_id(i.type) || (i.op != literal && i.literal_word != 0)) { return false; }
+            const auto& t = types[i.type];
+            const bool a_value = earlier(i.a, pc, false), b_value = earlier(i.b, pc, false);
+            const bool a_address = earlier(i.a, pc, true);
+            auto no_tail = [&] { return i.c == none && i.d == none; };
+            auto one = [&] { return i.b == none && no_tail(); };
+            auto no_args = [&] { return i.a == none && one(); };
+            switch (i.op) {
+                case local_address:
+                    if (!one() || i.a < first_local || i.a - first_local >= locals.size() ||
+                        locals[i.a - first_local].type != i.type) { return false; }
+                    out = locals[i.a - first_local];
+                    out.address = true;
+                    continue;
+                case member_address: {
+                    uint32_t type, offset;
+                    if (!no_tail() || !a_address || !member(at(i.a).type, i.b, type, offset) ||
+                        type != i.type || !supported(type)) { return false; }
+                    out = {type, at(i.a).offset + offset, types[type].words, true, true};
+                    continue;
+                }
+                case store:
+                    if (!no_tail() || !a_address || !b_value || at(i.a).type != at(i.b).type || t.kind != t_void) { return false; }
+                    continue;
+                case branch:
+                    if (!one() || t.kind != t_void || !target(i.a)) { return false; }
+                    continue;
+                case branch_false:
+                    if (!no_tail() || t.kind != t_void || !a_value || types[at(i.a).type].kind != t_bool ||
+                        !target(i.b) || pc + 1 >= instructions.size()) { return false; }
+                    continue;
+                case ret:
+                    if (!one() || t.kind != t_void || !a_value || at(i.a).type != result) { return false; }
+                    continue;
+                default: break;
+            }
+            if (!reserve(i.type, out)) { return false; }
+            switch (i.op) {
+                case literal:
+                    if (!no_args() || !((t.kind == t_bool && i.literal_word <= 1) ||
+                        (t.kind == t_f32 && (i.literal_word & 0x7f800000) != 0x7f800000))) { return false; }
+                    break;
+                case zero:
+                    if (!no_args()) { return false; }
+                    break;
+                case uniform_value:
+                    if (!one() || i.a != 0 || i.type != uniform_type) { return false; }
+                    uniform_read = true;
+                    break;
+                case load:
+                    if (!one() || !a_address || at(i.a).type != i.type) { return false; }
+                    break;
+                case extract: {
+                    uint32_t found, offset;
+                    if (!no_tail() || !a_value || !member(at(i.a).type, i.b, found, offset) || found != i.type) { return false; }
+                    break;
+                }
+                case construct: {
+                    if (t.kind != t_vector || types[t.element].kind != t_f32) { return false; }
+                    uint32_t filled = 0;
+                    bool ended = false;
+                    for (auto id : {i.a, i.b, i.c, i.d}) {
+                        if (id == none) { ended = true; continue; }
+                        if (ended || !earlier(id, pc, false)) { return false; }
+                        const auto& s = types[at(id).type];
+                        if (at(id).type != t.element && (s.kind != t_vector || s.element != t.element)) { return false; }
+                        filled += s.words;
+                    }
+                    if (filled != t.words && !(filled == 1 && i.b == none)) { return false; }
+                    break;
+                }
+                case negate:
+                    if (!one() || !a_value || !floats(i.type) || at(i.a).type != i.type) { return false; }
+                    break;
+                case logical_not:
+                    if (!one() || !a_value || t.kind != t_bool || at(i.a).type != i.type) { return false; }
+                    break;
+                case equal: case not_equal: case less: case less_equal: case greater: case greater_equal:
+                    if (!no_tail() || !a_value || !b_value || t.kind != t_bool || at(i.a).type != at(i.b).type ||
+                        !(types[at(i.a).type].kind == t_f32 ||
+                        (types[at(i.a).type].kind == t_bool && (i.op == equal || i.op == not_equal)))) { return false; }
+                    break;
+                case dot:
+                    if (!no_tail() || !a_value || !b_value || t.kind != t_f32 || at(i.a).type != at(i.b).type ||
+                        types[at(i.a).type].kind != t_vector || !floats(at(i.a).type)) { return false; }
+                    break;
+                case add: case subtract: case multiply: case divide: case maximum: {
+                    if (!no_tail() || !a_value || !b_value || !floats(i.type)) { return false; }
+                    const auto& a = types[at(i.a).type];
+                    const auto& b = types[at(i.b).type];
+                    if (i.op == multiply && a.kind == t_matrix && b.kind == t_vector &&
+                        b.width == 4 && b.element == a.element && at(i.b).type == i.type) { break; }
+                    if (at(i.a).type == i.type && at(i.b).type == i.type) { break; }
+                    if (t.kind == t_vector && at(i.b).type == i.type && at(i.a).type == t.element && i.op == multiply) { break; }
+                    if (t.kind == t_vector && at(i.a).type == i.type && at(i.b).type == t.element &&
+                        (i.op == multiply || i.op == divide)) { break; }
+                    return false;
+                }
+                default: return false;
+            }
+        }
+        return uniform_read == (layout.uniforms != 0);
+    }
+};
+
+// All indices are derived from independently validated plan rows. No caller
+// pointers, dynamic GEPs, host symbols or arbitrary LLVM IR are accepted.
+class Generator {
+    const Plan& p;
+    llvm::LLVMContext& c;
+    llvm::IRBuilder<> b;
+    llvm::Module& module;
+    llvm::Function* fn{};
+    llvm::Value *input{}, *output{}, *uniform{}, *present{}, *budget{}, *report{}, *fuel{}, *memory{}, *ready{};
+    std::vector<llvm::BasicBlock*> pcs;
+    llvm::ConstantInt* word(uint32_t v) { return b.getInt32(v); }
+    llvm::Value* address(llvm::Value* base, uint32_t offset) { return b.CreateGEP(b.getInt32Ty(), base, word(offset)); }
+    llvm::Value* get(llvm::Value* base, uint32_t offset) { return b.CreateLoad(b.getInt32Ty(), address(base, offset)); }
+    void put(llvm::Value* base, uint32_t offset, llvm::Value* v) { b.CreateStore(v, address(base, offset)); }
+    llvm::Value* bits(uint32_t offset) { return get(memory, offset); }
+    void bits(uint32_t offset, llvm::Value* value) { put(memory, offset, value); }
+    llvm::Value* f32(uint32_t offset) { return b.CreateBitCast(bits(offset), b.getFloatTy()); }
+    void f32(uint32_t offset, llvm::Value* value) { bits(offset, b.CreateBitCast(value, b.getInt32Ty())); }
+    void copy(llvm::Value* from, uint32_t source, llvm::Value* to, uint32_t dest, uint32_t count) {
+        for (uint32_t j = 0; j < count; ++j) { put(to, dest + j, get(from, source + j)); }
+    }
+    void finish(Status status, uint32_t pc) {
+        put(report, 0, word(p.function));
+        put(report, 1, word(p.first_pc + pc));
+        put(report, 2, b.CreateSub(budget, b.CreateLoad(b.getInt32Ty(), fuel)));
+        b.CreateRet(word(static_cast<uint32_t>(status)));
+    }
+    // A guard creates a unique failure path. Only its success block continues.
+    void guard(llvm::Value* ok, Status status, uint32_t pc) {
+        auto* pass = llvm::BasicBlock::Create(c, "ok", fn);
+        auto* fail = llvm::BasicBlock::Create(c, "fail", fn);
+        b.CreateCondBr(ok, pass, fail);
+        b.SetInsertPoint(fail);
+        finish(status, pc);
+        b.SetInsertPoint(pass);
+    }
+    void require(uint32_t id, uint32_t pc) {
+        guard(b.CreateICmpNE(get(ready, id - p.first_pc), word(0)), Status::unavailable_value, pc);
+    }
+    llvm::Value* compare(uint32_t op, const Slot& a, const Slot& d) {
+        if (p.types[a.type].kind == t_bool) {
+            return op == equal ? b.CreateICmpEQ(bits(a.offset), bits(d.offset)) : b.CreateICmpNE(bits(a.offset), bits(d.offset));
+        }
+        auto* left = f32(a.offset);
+        auto* right = f32(d.offset);
+        switch (op) {
+            case equal: return b.CreateFCmpOEQ(left, right);
+            case not_equal: return b.CreateFCmpUNE(left, right);
+            case less: return b.CreateFCmpOLT(left, right);
+            case less_equal: return b.CreateFCmpOLE(left, right);
+            case greater: return b.CreateFCmpOGT(left, right);
+            default: return b.CreateFCmpOGE(left, right);
+        }
+    }
+    llvm::Value* arithmetic(uint32_t op, uint32_t a, uint32_t d) {
+        auto* left = f32(a);
+        if (op == negate) { return b.CreateFNeg(left); }
+        auto* right = f32(d);
+        switch (op) {
+            case add: return b.CreateFAdd(left, right);
+            case subtract: return b.CreateFSub(left, right);
+            case multiply: return b.CreateFMul(left, right);
+            default: return b.CreateFDiv(left, right);
+        }
+    }
+    void instruction(uint32_t pc) {
+        b.SetInsertPoint(pcs[pc]);
+        auto* remaining = b.CreateLoad(b.getInt32Ty(), fuel);
+        guard(b.CreateICmpNE(remaining, word(0)), Status::budget_exhausted, pc);
+        b.CreateStore(b.CreateSub(remaining, word(1)), fuel);
+        const auto& i = p.instructions[pc];
+        const auto& out = p.slots[pc];
+        auto a = [&]() -> const Slot& { require(i.a, pc); return p.at(i.a); };
+        auto d = [&]() -> const Slot& { require(i.b, pc); return p.at(i.b); };
+        switch (i.op) {
+            case literal: bits(out.offset, word(i.literal_word)); break;
+            case zero:
+                for (uint32_t j = 0; j < out.words; ++j) { bits(out.offset + j, word(0)); }
+                break;
+            case local_address: break;
+            case member_address: (void)a(); break;
+            case uniform_value:
+                guard(b.CreateICmpNE(present, word(0)), Status::unavailable_uniform, pc);
+                copy(uniform, 0, memory, out.offset, out.words);
+                break;
+            case load: {
+                const auto& source = a();
+                copy(memory, source.offset, memory, out.offset, out.words);
+                break;
+            }
+            case store: {
+                const auto& dest = a();
+                const auto& source = d();
+                copy(memory, source.offset, memory, dest.offset, source.words);
+                break;
+            }
+            case extract: {
+                const auto& source = a();
+                uint32_t type, offset;
+                p.member(source.type, i.b, type, offset);
+                copy(memory, source.offset + offset, memory, out.offset, out.words);
+                break;
+            }
+            case construct: {
+                uint32_t filled = 0;
+                for (auto id : {i.a, i.b, i.c, i.d}) {
+                    if (id == none) { break; }
+                    require(id, pc);
+                    const auto& source = p.at(id);
+                    if (filled == 0 && source.words == 1 && i.b == none) {
+                        for (uint32_t j = 0; j < out.words; ++j) { bits(out.offset + j, bits(source.offset)); }
+                    } else {
+                        copy(memory, source.offset, memory, out.offset + filled, source.words);
+                    }
+                    filled += source.words;
+                }
+                break;
+            }
+            case logical_not: {
+                const auto& source = a();
+                bits(out.offset, b.CreateZExt(b.CreateICmpEQ(bits(source.offset), word(0)), b.getInt32Ty()));
+                break;
+            }
+            case equal: case not_equal: case less: case less_equal: case greater: case greater_equal: {
+                const auto& left = a();
+                const auto& right = d();
+                bits(out.offset, b.CreateZExt(compare(i.op, left, right), b.getInt32Ty()));
+                break;
+            }
+            case dot: {
+                const auto& left = a();
+                const auto& right = d();
+                llvm::Value* sum = llvm::ConstantFP::get(b.getFloatTy(), 0.0);
+                for (uint32_t j = 0; j < left.words; ++j) {
+                    sum = b.CreateFAdd(sum, b.CreateFMul(f32(left.offset + j), f32(right.offset + j)));
+                }
+                f32(out.offset, sum);
+                break;
+            }
+            case branch: b.CreateBr(pcs[i.a - p.first_pc]); return;
+            case branch_false: {
+                const auto& cond = a();
+                b.CreateCondBr(b.CreateICmpNE(bits(cond.offset), word(0)), pcs[pc + 1], pcs[i.b - p.first_pc]);
+                return;
+            }
+            case ret: {
+                const auto& result = a();
+                copy(memory, result.offset, output, 0, result.words);
+                finish(Status::success, pc);
+                return;
+            }
+            case negate: {
+                const auto& left = a();
+                for (uint32_t j = 0; j < out.words; ++j) { f32(out.offset + j, arithmetic(i.op, left.offset + j, 0)); }
+                break;
+            }
+            default: {
+                const auto& left = a();
+                const auto& right = d();
+                if (i.op == multiply && p.types[left.type].kind == t_matrix) {
+                    for (uint32_t row = 0; row < 4; ++row) {
+                        llvm::Value* sum = llvm::ConstantFP::get(b.getFloatTy(), 0.0);
+                        for (uint32_t column = 0; column < 4; ++column) {
+                            sum = b.CreateFAdd(sum, b.CreateFMul(f32(left.offset + column * 4 + row), f32(right.offset + column)));
+                        }
+                        f32(out.offset + row, sum);
+                    }
+                } else {
+                    for (uint32_t j = 0; j < out.words; ++j) {
+                        uint32_t x = left.offset + (left.words == 1 ? 0 : j);
+                        uint32_t y = right.offset + (right.words == 1 ? 0 : j);
+                        if (i.op == maximum) {
+                            bits(out.offset + j, b.CreateSelect(b.CreateFCmpOLT(f32(x), f32(y)), bits(y), bits(x)));
+                        } else { f32(out.offset + j, arithmetic(i.op, x, y)); }
+                    }
+                }
+                break;
+            }
+        }
+        if (out.value) { put(ready, pc, word(1)); }
+        b.CreateBr(pcs[pc + 1]);
+    }
+
+public:
+    Generator(const Plan& plan, llvm::LLVMContext& context, llvm::Module& m) : p(plan), c(context), b(context), module(m) {}
+    void generate() {
+        auto* ptr = llvm::PointerType::get(c, 0);
+        auto* i32 = b.getInt32Ty();
+        auto* signature = llvm::FunctionType::get(i32, {ptr, ptr, ptr, i32, i32, ptr}, false);
+        fn = llvm::Function::Create(signature, llvm::Function::ExternalLinkage, "rtsl_entry", module);
+        input = fn->getArg(0); output = fn->getArg(1); uniform = fn->getArg(2);
+        present = fn->getArg(3); budget = fn->getArg(4); report = fn->getArg(5);
+        auto* entry = llvm::BasicBlock::Create(c, "entry", fn);
+        for (size_t j = 0; j < p.instructions.size(); ++j) { pcs.push_back(llvm::BasicBlock::Create(c, "pc", fn)); }
+        b.SetInsertPoint(entry);
+        memory = b.CreateAlloca(i32, word(p.storage));
+        ready = b.CreateAlloca(i32, word(static_cast<uint32_t>(p.instructions.size())));
+        fuel = b.CreateAlloca(i32);
+        b.CreateStore(budget, fuel);
+        // Emit fixed scalar stores, not external memset/memcpy calls.
+        for (uint32_t j = 0; j < p.storage; ++j) { bits(j, word(0)); }
+        for (uint32_t j = 0; j < p.instructions.size(); ++j) { put(ready, j, word(0)); }
+        copy(input, 0, memory, p.locals.front().offset, p.layout.inputs);
+        b.CreateBr(pcs.front());
+        for (uint32_t j = 0; j < pcs.size(); ++j) { instruction(j); }
+    }
+};
+}
+
+std::unique_ptr<llvm::Module> build_plan(const uint32_t* words, size_t count,
+    llvm::LLVMContext& context, Layout& layout, Status& status) {
+    status = Status::invalid_argument;
+    Plan plan;
+    if (!plan.read(words, count)) { return {}; }
+    auto module = std::make_unique<llvm::Module>("rtsl-native-plan-v1", context);
+    Generator generator(plan, context, *module);
+    generator.generate();
+    if (llvm::verifyModule(*module, nullptr)) { status = Status::compilation_failure; return {}; }
+    layout = plan.layout;
+    status = Status::success;
+    return module;
+}
+}

@@ -1,0 +1,33 @@
+RTSL native CFG work in progress, unverified recovery checkpoint
+==============================================================
+
+Parent tested branchless proof: 1ddf40bf53f32132568f30bfc0ff53f1caaa8b1e.
+The cloud disconnected and then reset while the structured native milestone
+was being implemented. This recovery checkpoint restores the authored source
+of src/native/plan.cb and native/llvm/plan.{hpp,cpp}. Neither has been built
+or executed. The existing active proof's bridge/API remain unchanged in this
+snapshot; the new files are not registered or wired into the build yet.
+Do not treat this branch as a working native CFG replacement.
+
+The private transient v1 plan uses fixed u32 rows: ten header words, type
+rows [kind,width,element,first_field,field_count], flattened field type IDs,
+one function row [canonical_id,first_local,param_count,local_count,
+first_pc,pc_count,result_type], local type IDs, zero or one uniform type ID,
+instruction rows [operation,type,a,b,c,d,literal_word]. The Cinnabar producer
+uses the existing canonical IR parser/verification; C++ independently checks
+bounds, types, ownership, operand/address roles, frame size and CFG targets
+before creating LLVM code with IRBuilder. Explicit named bridge codes do not
+depend on enum ordinals. This milestone intentionally excludes calls, integer
+arithmetic and conversion. Exact canonical function/PC and attempted-step
+count are planned runtime failure identities; each original IR PC consumes
+one fuel step. Address/value readiness and zero-initialized local storage are
+separate. No arbitrary LLVM text entry will remain after integration and
+replacement of the hostile bridge tests. No production renderer edits.
+
+Next: restore shared LLVM22 / Crucible environment, finish planned bridge/API
+and build registration, replace obsolete hostile text tests with corrupt plan
+checks, adapt native and reference parity fixtures to explicit fuel and
+runtime absent-uniform semantics, verify real CFG and cube fragment, malformed
+non-dominating operands, loop budget, transactional output, and repeat the
+previous 576-word parity/full regressions. Publish to active only after
+reviewed actual test evidence. This note is a recovery marker, not a result.

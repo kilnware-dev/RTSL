@@ -1,0 +1,143 @@
+include <std>;
+include <rtsl_ir>;
+include "contract.cb";
+
+import <std::vector>;
+import <rtsl_ir>;
+import "contract.cb";
+
+// Private, in-memory version 1 word plan; not an RTSL artifact format.
+// Cross-boundary values are named explicitly, never enum ordinals.
+fn plan_type(type_kind kind) -> u32 {
+    switch (kind) {
+        case type_kind::void_type: return 100;
+        case type_kind::boolean: return 101;
+        case type_kind::signed_integer: return 102;
+        case type_kind::unsigned_integer: return 103;
+        case type_kind::floating: return 104;
+        case type_kind::vector: return 105;
+        case type_kind::matrix: return 106;
+        case type_kind::record: return 107;
+        default: return 0;
+    }
+}
+
+fn plan_operation(opcode operation) -> u32 {
+    switch (operation) {
+        case opcode::literal: return 201;
+        case opcode::zero: return 202;
+        case opcode::local_address: return 203;
+        case opcode::member_address: return 204;
+        case opcode::uniform_value: return 205;
+        case opcode::load: return 206;
+        case opcode::store: return 207;
+        case opcode::extract: return 208;
+        case opcode::construct: return 209;
+        case opcode::negate: return 211;
+        case opcode::logical_not: return 212;
+        case opcode::add: return 213;
+        case opcode::subtract: return 214;
+        case opcode::multiply: return 215;
+        case opcode::divide: return 216;
+        case opcode::equal: return 217;
+        case opcode::not_equal: return 218;
+        case opcode::less: return 219;
+        case opcode::less_equal: return 220;
+        case opcode::greater: return 221;
+        case opcode::greater_equal: return 222;
+        case opcode::branch: return 223;
+        case opcode::branch_false: return 224;
+        case opcode::ret: return 225;
+        case opcode::dot: return 227;
+        case opcode::maximum: return 228;
+        default: return 0;
+    }
+}
+
+export fn make_plan(ir_module& ir,
+    i32 selected,
+    mut std::vector<u32>& words)
+    -> void | native_error {
+    ir_function& function = ir.functions[selected];
+    if (ir.types.size() > 1024 || ir.fields.size() > 4096 ||
+        function.local_count > 1024 || function.instruction_count > 1024) {
+        return native_error::unsupported;
+    }
+    i32 uniform_count = 0;
+    for (i32 index = 0; index < function.instruction_count; ++index) {
+        ir_instruction& instruction = ir.instructions[function.first_instruction + index];
+        if (plan_operation(instruction.operation) == 0) {
+            return native_error::unsupported;
+        }
+        if (instruction.operation == opcode::uniform_value) {
+            if (ir.uniforms.size() != 1 || instruction.a != 0 ||
+                ir.types[instruction.type].kind != type_kind::matrix) {
+                return native_error::unsupported;
+            }
+            uniform_count = 1;
+        }
+    }
+    usize count = 10 + (usize)ir.types.size() * 5 + (usize)ir.fields.size() + 7 +
+        (usize)function.local_count + (usize)uniform_count + (usize)function.instruction_count * 7;
+    @words.resize(count) ?? {
+        case void: yield;
+        default: return native_error::allocation_failure;
+    };
+    mut u32* data = @words.data();
+    data[0] = 1;
+    data[1] = (u32)count;
+    data[2] = (u32)selected;
+    data[3] = (u32)ir.types.size();
+    data[4] = (u32)ir.fields.size();
+    data[5] = 1;
+    data[6] = (u32)function.local_count;
+    data[7] = (u32)uniform_count;
+    data[8] = (u32)function.instruction_count;
+    data[9] = 0; // reserved, must be zero
+    usize cursor = 10;
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& entry = ir.types[index];
+        data[cursor++] = plan_type(entry.kind);
+        data[cursor++] = (u32)entry.width;
+        data[cursor++] = (u32)entry.element;
+        data[cursor++] = (u32)entry.first_field;
+        data[cursor++] = (u32)entry.field_count;
+    }
+    for (i32 index = 0; index < ir.fields.size(); ++index) {
+        data[cursor++] = (u32)ir.fields[index].type;
+    }
+    data[cursor++] = (u32)selected;
+    data[cursor++] = (u32)function.first_local;
+    data[cursor++] = (u32)function.parameter_count;
+    data[cursor++] = (u32)function.local_count;
+    data[cursor++] = (u32)function.first_instruction;
+    data[cursor++] = (u32)function.instruction_count;
+    data[cursor++] = (u32)function.result;
+    for (i32 index = 0; index < function.local_count; ++index) {
+        data[cursor++] = (u32)ir.locals[function.first_local + index].type;
+    }
+    if (uniform_count != 0) {
+        data[cursor++] = (u32)ir.uniforms[0].type;
+    }
+    for (i32 index = 0; index < function.instruction_count; ++index) {
+        ir_instruction& instruction = ir.instructions[function.first_instruction + index];
+        data[cursor++] = plan_operation(instruction.operation);
+        data[cursor++] = (u32)instruction.type;
+        data[cursor++] = (u32)instruction.a;
+        data[cursor++] = (u32)instruction.b;
+        data[cursor++] = (u32)instruction.c;
+        data[cursor++] = (u32)instruction.d;
+        u32 literal = 0;
+        if (instruction.operation == opcode::literal) {
+            type_kind kind = ir.types[instruction.type].kind;
+            if (kind == type_kind::floating) {
+                literal = instruction.floating_bits;
+            } else if (kind == type_kind::boolean) {
+                if (instruction.boolean_value) { literal = 1; }
+            } else {
+                return native_error::unsupported;
+            }
+        }
+        data[cursor++] = literal;
+    }
+}
