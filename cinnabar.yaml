@@ -51,3 +51,6 @@ targets:
   binary32-tests:
     type: executable
     entry: tests/binary32.cb
+  interface-layout-tests:
+    type: executable
+    entry: tests/interface_layout.cb

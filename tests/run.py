@@ -50,11 +50,40 @@ with tempfile.TemporaryDirectory() as path:
     encoded = source.partition("{")[2].rpartition("}")[0]
     assert re.fullmatch(r"(?:\s*\d+,)+\s*", encoded)
     assert bytes(int(value) for value in re.findall(r"\d+", encoded)) == first
-    assert declarations.read_text() == (
+    declaration_text = declarations.read_text()
+    assert declaration_text.startswith(
         f"module {identity} {{\n"
         f'    extern "C" const u08[{len(first)}] {native_symbol};\n'
-        f"    export const u08[{len(first)}]& bytes = {native_symbol};\n"
-        "}\n")
+        f"    export const u08[{len(first)}]& bytes = {native_symbol};\n")
+    for expected in ["export class Point", "Point::position = 0", "Point::color = 1",
+                     "Point::normal = 2", "Point::__rtsl_attribute_count = 3",
+                     "__rtsl_scalar_f32 = 1", "Point::__rtsl_layout()",
+                     "__rtsl_uniforms::scene = 0", "__rtsl_uniform_sets::scene = 0"]:
+        assert expected in declaration_text, expected
+    assert "export class __rtsl_uniforms {}" in declaration_text
+    # Reserved generated names and unsupported vertex formats are explicit errors;
+    # ordinary shader compilation is still allowed.
+    for source_text, diagnostic in [
+        ((fixtures / "triangle.rtsl").read_text().replace("Point", "__rtsl_Point"),
+         b"reserved __rtsl_ name"),
+        ((fixtures / "triangle.rtsl").read_text().replace("vec3 position;", "i32 position;", 1)
+             .replace("vec4(point.position, 1.0)", "vec4(0.0, 0.0, 0.0, 1.0)"),
+         b"unsupported or inconsistent host vertex layout"),
+    ]:
+        bad_interface = path / "bad-interface.rtsl"
+        bad_interface.write_text(source_text)
+        regular = path / "regular.rtslir"
+        run(bad_interface, regular)
+        regular.unlink()
+        for generated_path in (declarations, payload):
+            if generated_path.exists(): generated_path.unlink()
+        bad_generator = generator.copy()
+        bad_generator[bad_generator.index("--input") + 1] = str(bad_interface)
+        result = subprocess.run([str(exe), *bad_generator], capture_output=True, timeout=15)
+        assert result.returncode == 1 and diagnostic in result.stdout, result.stdout + result.stderr
+        assert not declarations.exists() and not payload.exists()
+    result = subprocess.run([str(exe), *generator], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
     # Generator output is independent of the selected native target.
     generated = (declarations.read_bytes(), payload.read_bytes())
     other = generator.copy()

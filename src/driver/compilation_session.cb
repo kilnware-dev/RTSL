@@ -27,6 +27,14 @@ import <clib>;
 extern "C" fn remove(char* path) -> discard i32;
 
 fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> i32 {
+    if (!valid_interface_names(source.identifiers, ir)) {
+        clib::puts("cannot generate interface: reserved __rtsl_ name");
+        return 1;
+    }
+    if (!valid_interface_layout(ir)) {
+        clib::puts("cannot generate interface: unsupported or inconsistent host vertex layout");
+        return 1;
+    }
     // The generic host supplies isolated output paths and chooses the native
     // target toolchain. The neutral serialization itself is target-independent.
     mut void* payload = clib::fopen(options.payload, "wb");
@@ -48,7 +56,7 @@ fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> 
         clib::puts("cannot open declaration output");
         return 1;
     }
-    written = write_payload_declarations(declarations, options.identity, count);
+    written = write_payload_declarations(source.identifiers, ir, declarations, options.identity, count);
     closed = clib::fclose(declarations);
     if (!written || closed != 0) {
         discard remove(options.payload);

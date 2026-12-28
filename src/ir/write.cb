@@ -272,7 +272,241 @@ export fn write_ir_payload(identifier_table& names, ir_module& ir, mut void* str
     return artifact_error(stream) == 0;
 }
 
-export fn write_payload_declarations(mut void* stream, char* identity, usize count) -> bool {
+// Host-side representation proposal: scalar values retain their Cinnabar
+// scalar types; vectors are contiguous scalar arrays, and matrices are
+// contiguous column-major scalar arrays. Records use host Cinnabar layout.
+// No shader byte offset is inferred from a shader location.
+fn write_host_type(artifact_writer& writer, identifier_table& names, ir_module& ir, i32 index) {
+    ir_type& entry = ir.types[index];
+    if (entry.kind == type_kind::boolean) writer.text("bool");
+    else if (entry.kind == type_kind::signed_integer) writer.text("i32");
+    else if (entry.kind == type_kind::unsigned_integer) writer.text("u32");
+    else if (entry.kind == type_kind::floating) writer.text("f32");
+    else if (entry.kind == type_kind::vector || entry.kind == type_kind::matrix) {
+        write_host_type(writer, names, ir, entry.element);
+        writer.character(91);
+        i32 count = entry.width;
+        if (entry.kind == type_kind::matrix) count = count * count;
+        writer.number(count);
+        writer.character(93);
+    } else if (entry.kind == type_kind::record) writer.view(names.find(entry.name));
+    else writer.text("void");
+}
+
+fn generated_name(std::string_view name) -> bool {
+    char* prefix = "__rtsl_";
+    if (name.size() < 7) return false;
+    for (usize index = 0; index < 7; ++index)
+        if (name.data()[index] != prefix[index]) return false;
+    return true;
+}
+
+export fn valid_interface_names(identifier_table& names, ir_module& ir) -> bool {
+    // The reserved prefix is confined to this generated host contract; an
+    // external source that collides is rejected rather than silently renamed.
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& entry = ir.types[index];
+        if (entry.kind == type_kind::record && generated_name(names.find(entry.name))) return false;
+    }
+    for (i32 index = 0; index < ir.fields.size(); ++index)
+        if (generated_name(names.find(ir.fields[index].name))) return false;
+    for (i32 index = 0; index < ir.uniforms.size(); ++index)
+        if (generated_name(names.find(ir.uniforms[index].name))) return false;
+    return true;
+}
+
+// Metadata is a provisional host contract, separate from internal IR enum
+// ordinals. Only scalar/vector f32 vertex attributes are supported today.
+export fn valid_interface_layout(ir_module& ir) -> bool {
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& record = ir.types[index];
+        if (record.kind != type_kind::record) continue;
+        for (i32 member = 0; member < record.field_count; ++member) {
+            ir_type& field_type = ir.types[ir.fields[record.first_field + member].type];
+            if (field_type.kind != type_kind::boolean && field_type.kind != type_kind::signed_integer &&
+                field_type.kind != type_kind::unsigned_integer && field_type.kind != type_kind::floating &&
+                field_type.kind != type_kind::vector && field_type.kind != type_kind::matrix &&
+                field_type.kind != type_kind::record) return false;
+        }
+    }
+    for (i32 index = 0; index < ir.functions.size(); ++index) {
+        ir_function& function = ir.functions[index];
+        if (function.stage != shader_stage::vertex) continue;
+        i32 record_type = ir.locals[function.first_local].type;
+        for (i32 item = 0; item < ir.interfaces.size(); ++item) {
+            ir_interface& current = ir.interfaces[item];
+            if (current.function != index || current.direction != interface_direction::input) continue;
+            if (current.member < 0) return false;
+            if (current.location >= 0) {
+                if (current.span != 1) return false;
+                ir_type& field_type = ir.types[current.type];
+                if (field_type.kind != type_kind::floating && field_type.kind != type_kind::vector) return false;
+                if (field_type.kind == type_kind::vector &&
+                    (ir.types[field_type.element].kind != type_kind::floating || field_type.width < 2 || field_type.width > 4)) return false;
+            }
+            for (i32 other = index + 1; other < ir.functions.size(); ++other) {
+                ir_function& candidate = ir.functions[other];
+                if (candidate.stage != shader_stage::vertex || ir.locals[candidate.first_local].type != record_type) continue;
+                bool matched = false;
+                for (i32 compare = 0; compare < ir.interfaces.size(); ++compare) {
+                    ir_interface& entry = ir.interfaces[compare];
+                    if (entry.function == other && entry.direction == interface_direction::input &&
+                        entry.member == current.member && entry.type == current.type &&
+                        entry.location == current.location && entry.span == current.span) matched = true;
+                }
+                if (!matched) return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn write_host_records(artifact_writer& writer, identifier_table& names, ir_module& ir) {
+    writer.text("    export using vec2 = f32[2];\n");
+    writer.text("    export using vec3 = f32[3];\n");
+    writer.text("    export using vec4 = f32[4];\n");
+    writer.text("    export using mat4 = f32[16];\n");
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        ir_type& entry = ir.types[index];
+        if (entry.kind != type_kind::record) continue;
+        writer.text("    export class ");
+        writer.view(names.find(entry.name));
+        i32 start = 0;
+        if (entry.base >= 0) {
+            writer.text(" : public ");
+            writer.view(names.find(ir.types[entry.base].name));
+            start = ir.types[entry.base].field_count;
+        }
+        writer.text(" {\n");
+        for (i32 member = start; member < entry.field_count; ++member) {
+            ir_field& field = ir.fields[entry.first_field + member];
+            writer.text("        ");
+            write_host_type(writer, names, ir, field.type);
+            writer.character(32);
+            writer.view(names.find(field.name));
+            writer.text(";\n");
+        }
+        writer.text("    }\n");
+    }
+}
+
+fn vertex_input_function(ir_module& ir, i32 type) -> i32 {
+    for (i32 index = 0; index < ir.functions.size(); ++index) {
+        ir_function& function = ir.functions[index];
+        if (function.stage == shader_stage::vertex && ir.locals[function.first_local].type == type)
+            return index;
+    }
+    return -1;
+}
+
+fn write_vertex_layout(artifact_writer& writer, identifier_table& names, ir_module& ir, i32 type, i32 function) {
+    // verify_ir already validates canonical allocation for every use of a
+    // record. Multiple named stage pairs sharing this record have the same
+    // input locations. Emit one contract per semantic record.
+    ir_type& record = ir.types[type];
+    std::string_view name = names.find(record.name);
+    i32 count = 0;
+    for (i32 index = 0; index < ir.interfaces.size(); ++index) {
+        ir_interface& interface = ir.interfaces[index];
+        if (interface.function != function || interface.direction != interface_direction::input || interface.location < 0) continue;
+        ir_field& field = ir.fields[interface.member];
+        writer.text("    export meta const u32 ");
+        writer.view(name);
+        writer.text("::");
+        writer.view(names.find(field.name));
+        writer.text(" = ");
+        writer.number(interface.location);
+        writer.text(";\n");
+        ++count;
+    }
+    writer.text("    export meta const usize ");
+    writer.view(name);
+    writer.text("::__rtsl_attribute_count = ");
+    writer.number(count);
+    writer.text(";\n");
+    if (count == 0) return;
+    writer.text("    export class __rtsl_layout_");
+    writer.view(name);
+    writer.text(" { __rtsl_vertex_attribute[");
+    writer.number(count);
+    writer.text("] attributes; usize stride; usize count; }\n");
+    writer.text("    export fn ");
+    writer.view(name);
+    writer.text("::__rtsl_layout() -> __rtsl_layout_");
+    writer.view(name);
+    writer.text(" {\n        ");
+    writer.view(name);
+    writer.text(" record;\n        __rtsl_layout_");
+    writer.view(name);
+    writer.text(" result;\n        result.stride = #sizeof(");
+    writer.view(name);
+    writer.text(");\n        result.count = ");
+    writer.number(count);
+    writer.text(";\n");
+    i32 member_index = 0;
+    for (i32 index = 0; index < ir.interfaces.size(); ++index) {
+        ir_interface& interface = ir.interfaces[index];
+        if (interface.function != function || interface.direction != interface_direction::input || interface.location < 0) continue;
+        ir_field& field = ir.fields[interface.member];
+        std::string_view field_name = names.find(field.name);
+        ir_type& member_type = ir.types[interface.type];
+        i32 components = 1;
+        if (member_type.kind == type_kind::vector || member_type.kind == type_kind::matrix) {
+            components = member_type.width;
+        }
+        writer.text("        result.attributes[");
+        writer.number(member_index);
+        writer.text("].name = \"");
+        writer.view(field_name);
+        writer.text("\";\n        result.attributes[");
+        writer.number(member_index);
+        writer.text("].location = ");
+        writer.view(name);
+        writer.text("::");
+        writer.view(field_name);
+        writer.text(";\n        result.attributes[");
+        writer.number(member_index);
+        writer.text("].offset = (usize)&record.");
+        writer.view(field_name);
+        writer.text(" - (usize)&record;\n        result.attributes[");
+        writer.number(member_index);
+        writer.text("].components = ");
+        writer.number(components);
+        writer.text(";\n        result.attributes[");
+        writer.number(member_index);
+        writer.text("].scalar_kind = ");
+        writer.text("__rtsl_scalar_f32");
+        writer.text(";\n        result.attributes[");
+        writer.number(member_index);
+        writer.text("].location_span = ");
+        writer.number(interface.span);
+        writer.text(";\n");
+        ++member_index;
+    }
+    writer.text("        return $result;\n    }\n");
+}
+
+fn write_uniform_metadata(artifact_writer& writer, identifier_table& names, ir_module& ir) {
+    if (ir.uniforms.size() == 0) return;
+    // Bindings are derived from IR. No host uniform buffer layout is implied.
+    writer.text("    export class __rtsl_uniforms {}\n    export class __rtsl_uniform_sets {}\n");
+    for (i32 index = 0; index < ir.uniforms.size(); ++index) {
+        ir_uniform& entry = ir.uniforms[index];
+        writer.text("    export meta const u32 __rtsl_uniforms::");
+        writer.view(names.find(entry.name));
+        writer.text(" = ");
+        writer.number(entry.binding);
+        writer.text(";\n    export meta const u32 __rtsl_uniform_sets::");
+        writer.view(names.find(entry.name));
+        writer.text(" = ");
+        writer.number(entry.set);
+        writer.text(";\n");
+    }
+}
+
+export fn write_payload_declarations(identifier_table& names, ir_module& ir, mut void* stream,
+                                    char* identity, usize count) -> bool {
+    if (!valid_interface_names(names, ir) || !valid_interface_layout(ir)) return false;
     fputs("module ", stream);
     fputs(identity, stream);
     fputs(" {\n    extern \"C\" const u08[", stream);
@@ -283,6 +517,18 @@ export fn write_payload_declarations(mut void* stream, char* identity, usize cou
     write_unsigned(stream, count);
     fputs("]& bytes = rtsl_", stream);
     fputs(identity, stream);
-    fputs("_bytes;\n}\n", stream);
+    fputs("_bytes;\n", stream);
+    artifact_writer writer(stream, nullptr);
+    write_host_records(writer, names, ir);
+    writer.text("    export meta const u32 __rtsl_scalar_f32 = 1;\n");
+    writer.text("    export class __rtsl_vertex_attribute {\n");
+    writer.text("        char* name; u32 location; usize offset; u32 components; u32 scalar_kind; u32 location_span;\n    }\n");
+    for (i32 index = 0; index < ir.types.size(); ++index) {
+        if (ir.types[index].kind != type_kind::record) continue;
+        i32 function = vertex_input_function(ir, index);
+        if (function >= 0) write_vertex_layout(writer, names, ir, index, function);
+    }
+    write_uniform_metadata(writer, names, ir);
+    writer.text("}\n");
     return artifact_error(stream) == 0;
 }

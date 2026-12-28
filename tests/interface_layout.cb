@@ -1,0 +1,44 @@
+include "../src/ir/module.cb";
+include "../src/ir/write.cb";
+include "../src/core/typed_pool.cb";
+import "../src/ir/module.cb";
+import "../src/ir/write.cb";
+import "../src/core/typed_pool.cb";
+
+fn main(i32 argc, char** argv) -> i32 {
+    ir_module ir;
+    discard @ir.types.append();
+    ir.types[0].kind = type_kind::floating;
+    discard @ir.types.append();
+    ir.types[1].kind = type_kind::record;
+    ir.types[1].first_field = 0;
+    ir.types[1].field_count = 1;
+    discard @ir.fields.append();
+    ir.fields[0].type = 0;
+    for (i32 i = 0; i < 2; ++i) {
+        discard @ir.locals.append();
+        ir.locals[i].type = 1;
+        discard @ir.functions.append();
+        ir.functions[i].stage = shader_stage::vertex;
+        ir.functions[i].first_local = i;
+        discard @ir.interfaces.append();
+        ir.interfaces[i].function = i;
+        ir.interfaces[i].direction = interface_direction::input;
+        ir.interfaces[i].member = 0;
+        ir.interfaces[i].type = 0;
+        ir.interfaces[i].location = 0;
+        ir.interfaces[i].span = 1;
+    }
+    if (!valid_interface_layout(ir)) return 1;
+    ir.interfaces[1].location = 1;
+    if (valid_interface_layout(ir)) return 2;
+    ir.interfaces[0].location = -1;
+    ir.interfaces[0].span = 0;
+    if (valid_interface_layout(ir)) return 3;
+    ir.interfaces[0].location = 0;
+    ir.interfaces[0].span = 1;
+    ir.interfaces[1].location = 0;
+    ir.interfaces[1].span = 2;
+    if (valid_interface_layout(ir)) return 4;
+    return 0;
+}
