@@ -7,6 +7,7 @@ include "../frontend/parser/declaration.cb";
 include "../intermediate/program.cb";
 include "../ir/verify.cb";
 include "../ir/write.cb";
+include "../ir/module.cb";
 include "../core/diagnostic.cb";
 include <clib>;
 
@@ -19,8 +20,44 @@ import "../intermediate/context.cb";
 import "../intermediate/program.cb";
 import "../ir/verify.cb";
 import "../ir/write.cb";
+import "../ir/module.cb";
 import "../core/diagnostic.cb";
 import <clib>;
+
+extern "C" fn remove(char* path) -> discard i32;
+
+fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> i32 {
+    // The generic host supplies isolated output paths and chooses the native
+    // target toolchain. The neutral serialization itself is target-independent.
+    mut void* payload = clib::fopen(options.payload, "wb");
+    if (payload == nullptr) {
+        clib::puts("cannot open payload output");
+        return 1;
+    }
+    usize count = 0;
+    bool written = write_ir_payload(source.identifiers, ir, payload, options.identity, &count);
+    i32 closed = clib::fclose(payload);
+    if (!written || closed != 0) {
+        discard remove(options.payload);
+        clib::puts("cannot write payload output");
+        return 1;
+    }
+    mut void* declarations = clib::fopen(options.declarations, "wb");
+    if (declarations == nullptr) {
+        discard remove(options.payload);
+        clib::puts("cannot open declaration output");
+        return 1;
+    }
+    written = write_payload_declarations(declarations, options.identity, count);
+    closed = clib::fclose(declarations);
+    if (!written || closed != 0) {
+        discard remove(options.payload);
+        discard remove(options.declarations);
+        clib::puts("cannot write declaration output");
+        return 1;
+    }
+    return 0;
+}
 
 export fn compile(command_line& options) -> i32 {
     source_file source;
@@ -29,21 +66,23 @@ export fn compile(command_line& options) -> i32 {
         return 1;
     }
 
+    char* logical_path = options.source;
+    if (logical_path == nullptr) logical_path = options.input;
     diagnostic_queue lexical_diagnostics;
     if (!lex(@source, @lexical_diagnostics)) {
-        print_diagnostics(lexical_diagnostics, options.input);
+        print_diagnostics(lexical_diagnostics, logical_path);
         return 1;
     }
 
     parser syntax;
     if (!parse(@syntax, @source)) {
-        print_diagnostics(syntax.diagnostics, options.input);
+        print_diagnostics(syntax.diagnostics, logical_path);
         return 1;
     }
 
     lowering_context lowering(source, syntax.tree, syntax.natives);
     if (!lower_program(@lowering, @source)) {
-        print_diagnostics(lowering.diagnostics, options.input);
+        print_diagnostics(lowering.diagnostics, logical_path);
         return 1;
     }
     if (!verify_ir(lowering.ir)) {
@@ -51,6 +90,7 @@ export fn compile(command_line& options) -> i32 {
         return 1;
     }
 
+    if (options.identity != nullptr) return emit_interface(options, source, lowering.ir);
     mut void* output = clib::fopen(options.output, "wb");
     if (output == nullptr) {
         clib::puts("cannot open output");

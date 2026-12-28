@@ -178,3 +178,21 @@ driver              command-line parsing and compilation session
 No forwards are used for Cinnabar functions defined in the project;
 source registration and ordinary imports handle circular dependencies.
 The binary32 payload encoding is an implementation format, not a language requirement.
+
+Interface generation
+--------------------
+
+The generic interface-generation host may call rtslc with:
+
+  --generate-interface --input SNAPSHOT --source PATH --target TRIPLE
+  --identity NAME --declarations FILE --payload FILE
+
+The host supplies a private source snapshot, the original source path (for
+source diagnostics), the target triple, a unique identifier, and separate
+output paths. RTSL validates and serializes the same neutral IR as ordinary
+artifact output. Target selection does not change neutral IR bytes. The
+payload is native C source defining an immutable byte array; the declaration
+source exposes a read-only array reference named bytes in the generated
+module. The host materializes native code and its CBI from these sources. No
+GPU-specific format, runtime artifact lookup, extra sentinel byte, or owned
+copy of the shader data is required.

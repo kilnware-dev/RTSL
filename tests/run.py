@@ -1,5 +1,6 @@
 """Integration checks. Pass the built rtslc executable as the only argument."""
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,49 @@ with tempfile.TemporaryDirectory() as path:
     first = out.read_bytes()
     run(fixtures / "triangle.rtsl", out)
     assert first == out.read_bytes(), "IR not deterministic"
+    declarations = path / "generated.cb"
+    payload = path / "payload.c"
+    identity = "generated_shader_test"
+    generator = ["--generate-interface", "--input", str(fixtures / "triangle.rtsl"),
+                 "--source", str(path / "original shader.rtsl"),
+                 "--target", "x86_64-pc-linux-gnu", "--identity", identity,
+                 "--declarations", str(declarations), "--payload", str(payload)]
+    result = subprocess.run([str(exe), *generator], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    source = payload.read_text()
+    native_symbol = "rtsl_" + identity + "_bytes"
+    assert source.startswith(f"const unsigned char {native_symbol}[] = {{")
+    assert source.endswith("};\n")
+    encoded = source.partition("{")[2].rpartition("}")[0]
+    assert re.fullmatch(r"(?:\s*\d+,)+\s*", encoded)
+    assert bytes(int(value) for value in re.findall(r"\d+", encoded)) == first
+    assert declarations.read_text() == (
+        f"module {identity} {{\n"
+        f'    extern "C" const u08[{len(first)}] {native_symbol};\n'
+        f"    export const u08[{len(first)}]& bytes = {native_symbol};\n"
+        "}\n")
+    # Generator output is independent of the selected native target.
+    generated = (declarations.read_bytes(), payload.read_bytes())
+    other = generator.copy()
+    other[other.index("--target") + 1] = "x86_64-pc-windows-msvc"
+    result = subprocess.run([str(exe), *other], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert generated == (declarations.read_bytes(), payload.read_bytes())
+    declarations.unlink()
+    payload.unlink()
+    invalid_identity = generator.copy()
+    invalid_identity[invalid_identity.index("--identity") + 1] = "bad-name;"
+    result = subprocess.run([str(exe), *invalid_identity], capture_output=True, timeout=15)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not declarations.exists() and not payload.exists()
+    bad = path / "bad-generator-input.rtsl"
+    bad.write_text("fn invalid() -> f32 { return unknown; }")
+    rejected = generator.copy()
+    rejected[rejected.index("--input") + 1] = str(bad)
+    result = subprocess.run([str(exe), *rejected], capture_output=True, timeout=15)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert b"original shader.rtsl" in result.stdout, result.stdout + result.stderr
+    assert not declarations.exists() and not payload.exists()
     rows = run(fixtures / "helpers.rtsl", out)
     assert any(r[0] == "inst" and r[2] == "26" for r in rows), "missing helper call"
     assert any(r[0] == "inst" and r[2] == "23" for r in rows), "missing loop branch"

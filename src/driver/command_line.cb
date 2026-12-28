@@ -14,10 +14,64 @@ export class command_line {
     char* input;
     char* output;
     char* error;
+    char* source;
+    char* target;
+    char* identity;
+    char* declarations;
+    char* payload;
     command_line_status status;
 }
 
+fn valid_identity(char* identity) -> bool {
+    std::string_view value(identity);
+    if (value.empty()) return false;
+    for (usize index = 0; index < value.size(); ++index) {
+        char c = value.data()[index];
+        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        if (!letter && (index == 0 || c < '0' || c > '9')) return false;
+    }
+    return true;
+}
+
+fn parse_generator(i32 argc, char** argv) -> command_line {
+    command_line result;
+    result.status = command_line_status::invalid;
+    result.error = "expected exactly one value for each interface generator option";
+    if (argc != 14) return result;
+    for (i32 index = 2; index < argc; index = index + 2) {
+        std::string_view key(argv[index]);
+        char* value = argv[index + 1];
+        if (std::string_view(value).empty()) return result;
+        if (key == "--input" && result.input == nullptr) result.input = value;
+        else if (key == "--source" && result.source == nullptr) result.source = value;
+        else if (key == "--target" && result.target == nullptr) result.target = value;
+        else if (key == "--identity" && result.identity == nullptr) result.identity = value;
+        else if (key == "--declarations" && result.declarations == nullptr) result.declarations = value;
+        else if (key == "--payload" && result.payload == nullptr) result.payload = value;
+        else return result;
+    }
+    if (result.input == nullptr || result.source == nullptr || result.target == nullptr ||
+        result.identity == nullptr || result.declarations == nullptr || result.payload == nullptr) return result;
+    if (!valid_identity(result.identity)) {
+        result.error = "invalid interface identity";
+        return result;
+    }
+    std::string_view input(result.input);
+    std::string_view source(result.source);
+    std::string_view declarations(result.declarations);
+    std::string_view payload(result.payload);
+    if (input == declarations || input == payload || source == declarations ||
+        source == payload || declarations == payload) {
+        result.error = "interface generator input and output files must be distinct";
+        return result;
+    }
+    result.status = command_line_status::valid;
+    return result;
+}
+
 export fn parse_command_line(i32 argc, char** argv) -> command_line {
+    if (argc > 1 && std::string_view(argv[1]) == "--generate-interface")
+        return parse_generator(argc, argv);
     command_line result;
     std::string_view short_output("-o");
     std::string_view long_output("--output");
@@ -84,4 +138,6 @@ export fn print_usage() {
     clib::puts("Usage: rtslc [options] input.rtsl");
     clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
     clib::puts("  -h, --help           Show this help.");
+    clib::puts("       rtslc --generate-interface --input SNAPSHOT --source PATH");
+    clib::puts("             --target TRIPLE --identity NAME --declarations FILE --payload FILE");
 }

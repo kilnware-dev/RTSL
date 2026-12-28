@@ -19,17 +19,38 @@ import "../core/source_span.cb";
 extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
 extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
 
+// Emit decimal byte literals directly to the C payload source. This helper
+// does not pass through artifact_writer's byte encoding layer.
+fn write_unsigned(mut void* stream, usize value) {
+    if (value >= 10) write_unsigned(stream, value / 10);
+    fputc(48 + (i32)(value % 10), stream);
+}
+
 class artifact_writer {
     mut void* stream;
+    mut usize* payload_count;
 
-    fn artifact_writer(mut void* stream) : this.stream = stream {}
+    fn artifact_writer(mut void* stream, mut usize* payload_count)
+        : this.stream = stream, this.payload_count = payload_count {}
 
     fn text(this, char* value) {
-        fputs(value, this.stream);
+        if (this.payload_count == nullptr) {
+            fputs(value, this.stream);
+        } else {
+            for (usize index = 0; value[index] != (char)0; ++index)
+                this.character((i32)(u08)value[index]);
+        }
     }
 
     fn character(this, i32 value) {
-        fputc(value, this.stream);
+        if (this.payload_count == nullptr) {
+            fputc(value, this.stream);
+            return;
+        }
+        if (this.payload_count[0] % 16 == 0) fputs("\n    ", this.stream);
+        write_unsigned(this.stream, (usize)value);
+        fputc(44, this.stream);
+        this.payload_count[0] = this.payload_count[0] + 1;
     }
 
     fn number(this, i32 value) {
@@ -220,8 +241,7 @@ fn write_instructions(artifact_writer& writer, identifier_table& names, ir_modul
     }
 }
 
-export fn write_ir(identifier_table& names, ir_module& ir, mut void* stream) -> bool {
-    artifact_writer writer(stream);
+fn serialize_ir(artifact_writer& writer, identifier_table& names, ir_module& ir) {
     writer.text("RTSL-IR 2\n");
     write_types(writer, names, ir);
     write_uniforms(writer, names, ir);
@@ -230,5 +250,39 @@ export fn write_ir(identifier_table& names, ir_module& ir, mut void* stream) -> 
     write_attributes(writer, names, ir);
     write_instructions(writer, names, ir);
     writer.text("end\n");
+}
+
+export fn write_ir(identifier_table& names, ir_module& ir, mut void* stream) -> bool {
+    artifact_writer writer(stream, nullptr);
+    serialize_ir(writer, names, ir);
+    return artifact_error(stream) == 0;
+}
+
+// The C object's immutable array has exactly the bytes from the same
+// canonical serializer, including its final newline and no sentinel byte.
+export fn write_ir_payload(identifier_table& names, ir_module& ir, mut void* stream,
+                           char* identity, mut usize* count) -> bool {
+    fputs("const unsigned char rtsl_", stream);
+    fputs(identity, stream);
+    fputs("_bytes[] = {", stream);
+    count[0] = 0;
+    artifact_writer writer(stream, count);
+    serialize_ir(writer, names, ir);
+    fputs("\n};\n", stream);
+    return artifact_error(stream) == 0;
+}
+
+export fn write_payload_declarations(mut void* stream, char* identity, usize count) -> bool {
+    fputs("module ", stream);
+    fputs(identity, stream);
+    fputs(" {\n    extern \"C\" const u08[", stream);
+    write_unsigned(stream, count);
+    fputs("] rtsl_", stream);
+    fputs(identity, stream);
+    fputs("_bytes;\n    export const u08[", stream);
+    write_unsigned(stream, count);
+    fputs("]& bytes = rtsl_", stream);
+    fputs(identity, stream);
+    fputs("_bytes;\n}\n", stream);
     return artifact_error(stream) == 0;
 }
