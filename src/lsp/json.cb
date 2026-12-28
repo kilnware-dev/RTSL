@@ -1,0 +1,336 @@
+include "../core/typed_pool.cb";
+include <std>;
+include <clib>;
+
+import "../core/typed_pool.cb";
+import <std::string>;
+import <clib>;
+
+export fn json_append(mut std::string& output, std::string_view text) {
+    @output.append(text.data(), text.size()) ?? {
+        case void: yield;
+        default: clib::abort(); yield;
+    };
+}
+
+export fn json_byte(mut std::string& output, u08 byte) {
+    @output.push_back((char)byte) ?? {
+        case void: yield;
+        default: clib::abort(); yield;
+    };
+}
+
+export fn json_number(mut std::string& output, usize value) {
+    if (value >= 10) {
+        json_number(@output, value / 10);
+    }
+    json_byte(@output, (u08)(48 + value % 10));
+}
+
+export fn json_string(mut std::string& output, std::string_view text) {
+    json_byte(@output, 34);
+    char* digits = "0123456789abcdef";
+    for (usize index = 0; index < text.size(); ++index) {
+        u08 byte = (u08)text.data()[index];
+        if (byte == 34 || byte == 92) {
+            json_byte(@output, 92);
+            json_byte(@output, byte);
+        } else if (byte < 32) {
+            json_append(@output, "\\u00");
+            json_byte(@output, (u08)digits[byte / 16]);
+            json_byte(@output, (u08)digits[byte % 16]);
+        } else {
+            json_byte(@output, byte);
+        }
+    }
+    json_byte(@output, 34);
+}
+
+export enum class json_kind : u08 {
+    invalid,
+    object,
+    array,
+    string,
+    number,
+    boolean,
+    null_value
+}
+
+export class json_node {
+    json_kind kind;
+    usize start;
+    usize end;
+    i32 first;
+    i32 next;
+    std::string key;
+    std::string text;
+}
+
+// Links use stable arena indices. Node zero is the absent value.
+export class json_document {
+    std::string body;
+    typed_pool<json_node> nodes;
+    usize cursor;
+    i32 root;
+
+    fn json_document() {
+        discard @this.nodes.append();
+    }
+
+    fn member(this, i32 object, std::string_view key) -> i32 {
+        if (this.nodes[object].kind != json_kind::object) { return 0; }
+        i32 child = this.nodes[object].first;
+        while (child != 0) {
+            if (std::string_view(this.nodes[child].key).equals(key)) { return child; }
+            child = this.nodes[child].next;
+        }
+        return 0;
+    }
+
+    fn raw(this, i32 node) -> std::string_view {
+        if (node == 0) { return std::string_view("null"); }
+        return std::string_view(this.body.data() + this.nodes[node].start,
+                                this.nodes[node].end - this.nodes[node].start);
+    }
+
+    fn string(this, i32 node) -> std::string_view {
+        return std::string_view(this.nodes[node].text);
+    }
+}
+
+fn current(json_document& document) -> u08 {
+    if (document.cursor == document.body.size()) { return 0; }
+    return (u08)document.body.data()[document.cursor];
+}
+
+fn whitespace(u08 byte) -> bool {
+    return byte == 32 || byte == 9 || byte == 10 || byte == 13;
+}
+
+fn skip_space(mut json_document& document) {
+    while (whitespace(current(document))) { ++document.cursor; }
+}
+
+fn eat(mut json_document& document, u08 byte) -> bool {
+    if (document.cursor == document.body.size() || current(document) != byte) { return false; }
+    ++document.cursor;
+    return true;
+}
+
+fn hex_value(u08 byte) -> i32 {
+    if (byte >= 48 && byte <= 57) { return (i32)byte - 48; }
+    if (byte >= 65 && byte <= 70) { return (i32)byte - 55; }
+    if (byte >= 97 && byte <= 102) { return (i32)byte - 87; }
+    return -1;
+}
+
+fn read_hex(mut json_document& document) -> i32 {
+    i32 value = 0;
+    for (usize index = 0; index < 4; ++index) {
+        i32 digit = hex_value(current(document));
+        if (digit < 0) { return -1; }
+        value = value * 16 + digit;
+        ++document.cursor;
+    }
+    return value;
+}
+
+fn append_utf8(mut std::string& output, i32 value) {
+    if (value <= 127) {
+        json_byte(@output, (u08)value);
+    } else if (value <= 2047) {
+        json_byte(@output, (u08)(192 + value / 64));
+        json_byte(@output, (u08)(128 + value % 64));
+    } else if (value <= 65535) {
+        json_byte(@output, (u08)(224 + value / 4096));
+        json_byte(@output, (u08)(128 + value / 64 % 64));
+        json_byte(@output, (u08)(128 + value % 64));
+    } else {
+        json_byte(@output, (u08)(240 + value / 262144));
+        json_byte(@output, (u08)(128 + value / 4096 % 64));
+        json_byte(@output, (u08)(128 + value / 64 % 64));
+        json_byte(@output, (u08)(128 + value % 64));
+    }
+}
+
+// Strict UTF-8 scalar decoding: no overlongs, surrogates, or out-of-range values.
+fn raw_utf8(mut json_document& document, mut std::string& output, u08 first) -> bool {
+    usize count = 0;
+    i32 value = 0;
+    i32 minimum = 0;
+    if (first >= 0xc2 && first <= 0xdf) { count = 1; value = (i32)(first - 0xc0); minimum = 0x80; }
+    else if (first >= 0xe0 && first <= 0xef) { count = 2; value = (i32)(first - 0xe0); minimum = 0x800; }
+    else if (first >= 0xf0 && first <= 0xf4) { count = 3; value = (i32)(first - 0xf0); minimum = 0x10000; }
+    else { return false; }
+    for (usize index = 0; index < count; ++index) {
+        if (document.cursor == document.body.size()) { return false; }
+        u08 next = current(document);
+        if (next < 0x80 || next > 0xbf) { return false; }
+        ++document.cursor;
+        value = value * 64 + (i32)(next - 0x80);
+    }
+    if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) { return false; }
+    append_utf8(@output, value);
+    return true;
+}
+
+// LSP's integer is a signed 32-bit integer, not a JSON fractional number.
+export fn json_integer(json_document& document, i32 node, mut i32& result) -> bool {
+    if (document.nodes[node].kind != json_kind::number) { return false; }
+    std::string_view text = document.raw(node);
+    usize index = 0;
+    bool negative = false;
+    if (text.size() > 0 && text.data()[0] == '-') { negative = true; ++index; }
+    if (index == text.size()) { return false; }
+    u32 value = 0;
+    u32 limit = 2147483647;
+    if (negative) { limit = 2147483648; }
+    while (index < text.size()) {
+        u08 byte = (u08)text.data()[index];
+        if (byte < 48 || byte > 57) { return false; }
+        u32 next = (u32)(byte - 48);
+        if (value > (limit - next) / 10) { return false; }
+        value = value * 10 + next;
+        ++index;
+    }
+    if (negative && value == 2147483648) { result = -2147483647 - 1; }
+    else if (negative) { result = -(i32)value; }
+    else { result = (i32)value; }
+    return true;
+}
+
+fn read_string(mut json_document& document, mut std::string& output) -> bool {
+    if (!eat(@document, 34)) { return false; }
+    while (document.cursor < document.body.size()) {
+        u08 byte = current(document);
+        ++document.cursor;
+        if (byte == 34) { return true; }
+        if (byte < 32) { return false; }
+        if (byte != 92) {
+            if (byte >= 128) {
+                if (!raw_utf8(@document, @output, byte)) { return false; }
+            } else { json_byte(@output, byte); }
+            continue;
+        }
+        byte = current(document);
+        if (document.cursor == document.body.size()) { return false; }
+        ++document.cursor;
+        switch (byte) {
+            case 34: fallthrough;
+            case 47: fallthrough;
+            case 92: json_byte(@output, byte); break;
+            case 98: json_byte(@output, 8); break;
+            case 102: json_byte(@output, 12); break;
+            case 110: json_byte(@output, 10); break;
+            case 114: json_byte(@output, 13); break;
+            case 116: json_byte(@output, 9); break;
+            case 117: {
+                i32 codepoint = read_hex(@document);
+                if (codepoint < 0) { return false; }
+                if (codepoint >= 0xd800 && codepoint <= 0xdbff) {
+                    if (!eat(@document, 92) || !eat(@document, 117)) { return false; }
+                    i32 low = read_hex(@document);
+                    if (low < 0xdc00 || low > 0xdfff) { return false; }
+                    codepoint = 65536 + (codepoint - 0xd800) * 1024 + low - 0xdc00;
+                } else if (codepoint >= 0xdc00 && codepoint <= 0xdfff) {
+                    return false;
+                }
+                append_utf8(@output, codepoint);
+                break;
+            }
+            default: return false;
+        }
+    }
+    return false;
+}
+
+fn digit(u08 byte) -> bool { return byte >= 48 && byte <= 57; }
+
+fn read_number(mut json_document& document) -> bool {
+    discard eat(@document, 45);
+    if (!eat(@document, 48)) {
+        if (!digit(current(document))) { return false; }
+        while (digit(current(document))) { ++document.cursor; }
+    }
+    if (eat(@document, 46)) {
+        if (!digit(current(document))) { return false; }
+        while (digit(current(document))) { ++document.cursor; }
+    }
+    if (eat(@document, 101) || eat(@document, 69)) {
+        if (!eat(@document, 43)) { discard eat(@document, 45); }
+        if (!digit(current(document))) { return false; }
+        while (digit(current(document))) { ++document.cursor; }
+    }
+    return true;
+}
+
+fn literal(mut json_document& document, std::string_view text) -> bool {
+    for (usize index = 0; index < text.size(); ++index) {
+        if (!eat(@document, (u08)text.data()[index])) { return false; }
+    }
+    return true;
+}
+
+fn read_value(mut json_document& document, i32 node, usize depth) -> bool;
+
+fn read_children(mut json_document& document, i32 node, usize depth, bool object) -> bool {
+    u08 close = 93;
+    if (object) { close = 125; }
+    skip_space(@document);
+    if (eat(@document, close)) { return true; }
+    i32 last = 0;
+    while (true) {
+        i32 child = @document.nodes.append();
+        if (object) {
+            if (!read_string(@document, @document.nodes[child].key)) { return false; }
+            skip_space(@document);
+            if (!eat(@document, 58)) { return false; }
+        }
+        if (!read_value(@document, child, depth + 1)) { return false; }
+        if (last == 0) { document.nodes[node].first = child; }
+        else { document.nodes[last].next = child; }
+        last = child;
+        skip_space(@document);
+        if (eat(@document, close)) { return true; }
+        if (!eat(@document, 44)) { return false; }
+        skip_space(@document);
+    }
+    return false;
+}
+
+fn read_value(mut json_document& document, i32 node, usize depth) -> bool {
+    if (depth > 128) { return false; }
+    skip_space(@document);
+    document.nodes[node].start = document.cursor;
+    u08 byte = current(document);
+    if (eat(@document, 123)) {
+        document.nodes[node].kind = json_kind::object;
+        if (!read_children(@document, node, depth, true)) { return false; }
+    } else if (eat(@document, 91)) {
+        document.nodes[node].kind = json_kind::array;
+        if (!read_children(@document, node, depth, false)) { return false; }
+    } else if (byte == 34) {
+        document.nodes[node].kind = json_kind::string;
+        if (!read_string(@document, @document.nodes[node].text)) { return false; }
+    } else if (byte == 116 || byte == 102) {
+        document.nodes[node].kind = json_kind::boolean;
+        if (byte == 116) {
+            if (!literal(@document, "true")) { return false; }
+        } else if (!literal(@document, "false")) { return false; }
+    } else if (byte == 110) {
+        document.nodes[node].kind = json_kind::null_value;
+        if (!literal(@document, "null")) { return false; }
+    } else {
+        document.nodes[node].kind = json_kind::number;
+        if (!read_number(@document)) { return false; }
+    }
+    document.nodes[node].end = document.cursor;
+    return true;
+}
+
+export fn json_parse(mut json_document& document) -> bool {
+    document.root = @document.nodes.append();
+    if (!read_value(@document, document.root, 0)) { return false; }
+    skip_space(@document);
+    return document.cursor == document.body.size();
+}

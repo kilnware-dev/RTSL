@@ -1,0 +1,243 @@
+include "json.cb";
+include "transport.cb";
+include "documents.cb";
+include "analysis.cb";
+include "tokens.cb";
+include "../core/typed_pool.cb";
+include <std>;
+
+import "json.cb";
+import "transport.cb";
+import "documents.cb";
+import "analysis.cb";
+import "tokens.cb";
+import "../core/typed_pool.cb";
+import <std::string>;
+
+fn begin_reply(mut std::string& output, std::string_view id) {
+    json_append(@output, "{\"jsonrpc\":\"2.0\",\"id\":");
+    json_append(@output, id);
+}
+
+fn reply(std::string_view id, std::string_view result) {
+    std::string output;
+    begin_reply(@output, id);
+    json_append(@output, ",\"result\":");
+    json_append(@output, result);
+    json_append(@output, "}");
+    write_frame(std::string_view(output));
+}
+
+fn error_reply(std::string_view id, std::string_view code, std::string_view message) {
+    std::string output;
+    begin_reply(@output, id);
+    json_append(@output, ",\"error\":{\"code\":");
+    json_append(@output, code);
+    json_append(@output, ",\"message\":");
+    json_string(@output, message);
+    json_append(@output, "}}");
+    write_frame(std::string_view(output));
+}
+
+fn publish_diagnostics(std::string_view uri, std::string_view version,
+                       std::string_view diagnostics) {
+    std::string output;
+    json_append(@output, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    json_string(@output, uri);
+    if (!version.empty()) {
+        json_append(@output, ",\"version\":");
+        json_append(@output, version);
+    }
+    json_append(@output, ",\"diagnostics\":");
+    json_append(@output, diagnostics);
+    json_append(@output, "}}");
+    write_frame(std::string_view(output));
+}
+
+fn publish_document(lsp_document& document) {
+    std::string diagnostics;
+    analyze_diagnostics(@diagnostics, std::string_view(document.text));
+    publish_diagnostics(std::string_view(document.uri), std::string_view(document.version),
+                        std::string_view(diagnostics));
+}
+
+fn valid_string(json_document& message, i32 node) -> bool {
+    return message.nodes[node].kind == json_kind::string;
+}
+
+fn set_snapshot(mut lsp_document& document, json_document& message, i32 text, i32 version, i32 version_number) {
+    document.version_number = version_number;
+    @document.text.clear();
+    json_append(@document.text, message.string(text));
+    @document.version.clear();
+    if (message.nodes[version].kind == json_kind::number) {
+        json_append(@document.version, message.raw(version));
+    }
+}
+
+fn open_document(mut document_store& store, json_document& message, i32 document) {
+    i32 uri = message.member(document, "uri");
+    i32 text = message.member(document, "text");
+    if (!valid_string(message, uri) || !valid_string(message, text)) { return; }
+    if (message.string(uri).empty()) { return; }
+    i32 version = message.member(document, "version");
+    i32 version_number = 0;
+    if (!json_integer(message, version, @version_number)) { return; }
+    if (store.find(message.string(uri)) >= 0) { return; }
+    i32 index = @store.open(message.string(uri));
+    set_snapshot(@store.entries[index], message, text, version, version_number);
+    publish_document(store.entries[index]);
+}
+
+fn change_document(mut document_store& store, json_document& message, i32 document, i32 params) {
+    i32 uri = message.member(document, "uri");
+    if (!valid_string(message, uri)) { return; }
+    i32 index = store.find(message.string(uri));
+    if (index < 0) { return; }
+    i32 version = message.member(document, "version");
+    i32 version_number = 0;
+    if (!json_integer(message, version, @version_number) || version_number <= store.entries[index].version_number) { return; }
+    i32 changes = message.member(params, "contentChanges");
+    if (message.nodes[changes].kind != json_kind::array) { return; }
+    i32 change = message.nodes[changes].first;
+    i32 text = 0;
+    while (change != 0) {
+        // Only full synchronization was negotiated. Never treat a partial
+        // range edit as an entire document.
+        if (message.member(change, "range") != 0) { return; }
+        text = message.member(change, "text");
+        if (!valid_string(message, text)) { return; }
+        change = message.nodes[change].next;
+    }
+    if (text == 0) { return; }
+    set_snapshot(@store.entries[index], message, text, version, version_number);
+    publish_document(store.entries[index]);
+}
+
+fn close_document(mut document_store& store, json_document& message, i32 document) {
+    i32 uri = message.member(document, "uri");
+    if (!valid_string(message, uri)) { return; }
+    i32 index = store.find(message.string(uri));
+    if (index >= 0) { @store.close(index); }
+    publish_diagnostics(message.string(uri), std::string_view(), "[]");
+}
+
+fn document_symbols(document_store& store, json_document& message, i32 document,
+                    std::string_view id) {
+    i32 uri = message.member(document, "uri");
+    if (!valid_string(message, uri)) {
+        error_reply(id, "-32602", "Expected textDocument.uri");
+        return;
+    }
+    i32 index = store.find(message.string(uri));
+    if (index < 0) {
+        reply(id, "[]");
+        return;
+    }
+    std::string result;
+    analyze_symbols(@result, std::string_view(store.entries[index].text));
+    reply(id, std::string_view(result));
+}
+
+fn document_tokens(document_store& store, json_document& message, i32 document,
+                   std::string_view id) {
+    i32 uri = message.member(document, "uri");
+    if (!valid_string(message, uri)) {
+        error_reply(id, "-32602", "Expected textDocument.uri");
+        return;
+    }
+    i32 index = store.find(message.string(uri));
+    if (index < 0) {
+        reply(id, "{\"data\":[]}");
+        return;
+    }
+    std::string result;
+    analyze_tokens(@result, std::string_view(store.entries[index].text));
+    reply(id, std::string_view(result));
+}
+
+class server_state {
+    document_store documents;
+    bool initialized;
+    bool shutdown;
+    bool exit;
+}
+
+fn dispatch_message(mut server_state& server, json_document& message) {
+    i32 root = message.root;
+    i32 method = message.member(root, "method");
+    i32 protocol = message.member(root, "jsonrpc");
+    i32 id = message.member(root, "id");
+    bool request = id != 0;
+    json_kind id_kind = message.nodes[id].kind;
+    i32 numeric_id = 0;
+    if (request && id_kind != json_kind::string && !json_integer(message, id, @numeric_id)) {
+        error_reply("null", "-32600", "Invalid request id");
+        return;
+    }
+    std::string encoded_id;
+    if (request && id_kind == json_kind::string) { json_string(@encoded_id, message.string(id)); }
+    else { json_append(@encoded_id, message.raw(id)); }
+    std::string_view request_id(encoded_id);
+    if (!valid_string(message, protocol) || !message.string(protocol).equals("2.0")
+        || !valid_string(message, method)) {
+        error_reply(request_id, "-32600", "Invalid request");
+        return;
+    }
+    std::string_view name = message.string(method);
+    i32 params = message.member(root, "params");
+    if (name.equals("exit") && !request) {
+        server.exit = true;
+        return;
+    }
+    if (server.shutdown) {
+        if (request) { error_reply(request_id, "-32600", "Server has shut down"); }
+        return;
+    }
+    if (name.equals("initialize") && request && !server.initialized) {
+        server.initialized = true;
+        reply(request_id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"documentSymbolProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"number\",\"string\",\"operator\",\"decorator\"],\"tokenModifiers\":[]},\"full\":true}},\"serverInfo\":{\"name\":\"RTSL\"}}");
+        return;
+    }
+    if (!server.initialized) {
+        if (request) { error_reply(request_id, "-32002", "Server not initialized"); }
+        return;
+    }
+    if (name.equals("shutdown") && request) {
+        server.shutdown = true;
+        reply(request_id, "null");
+        return;
+    }
+    i32 document = message.member(params, "textDocument");
+    if (name.equals("textDocument/didOpen") && !request) {
+        open_document(@server.documents, message, document);
+    } else if (name.equals("textDocument/didChange") && !request) {
+        change_document(@server.documents, message, document, params);
+    } else if (name.equals("textDocument/didClose") && !request) {
+        close_document(@server.documents, message, document);
+    } else if (name.equals("textDocument/documentSymbol") && request) {
+        document_symbols(server.documents, message, document, request_id);
+    } else if (name.equals("textDocument/semanticTokens/full") && request) {
+        document_tokens(server.documents, message, document, request_id);
+    } else if (request) {
+        error_reply(request_id, "-32601", "Method not found");
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (!configure_transport()) { return 1; }
+    server_state server;
+    while (!server.exit) {
+        json_document message;
+        frame_status status = read_frame(@message.body);
+        if (status == frame_status::eof) { break; }
+        if (status == frame_status::invalid) { return 1; }
+        if (!json_parse(@message)) {
+            error_reply("null", "-32700", "Parse error");
+            continue;
+        }
+        dispatch_message(@server, message);
+    }
+    if (server.shutdown) { return 0; }
+    return 1;
+}

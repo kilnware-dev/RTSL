@@ -1,0 +1,183 @@
+include "json.cb";
+include "documents.cb";
+include "../frontend/source.cb";
+include "../frontend/token.cb";
+include "../frontend/lexer/lexer.cb";
+include "../frontend/parser/parser.cb";
+include "../frontend/parser/declaration.cb";
+include "../frontend/ast/native_types.cb";
+include "../frontend/ast/syntax.cb";
+include "../intermediate/context.cb";
+include "../intermediate/program.cb";
+include "../ir/verify.cb";
+include "../core/diagnostic.cb";
+include "../core/source_span.cb";
+include "../core/identifier_table.cb";
+include "../core/typed_pool.cb";
+
+import "json.cb";
+import "documents.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../frontend/lexer/lexer.cb";
+import "../frontend/parser/parser.cb";
+import "../frontend/parser/declaration.cb";
+import "../frontend/ast/native_types.cb";
+import "../frontend/ast/syntax.cb";
+import "../intermediate/context.cb";
+import "../intermediate/program.cb";
+import "../ir/verify.cb";
+import "../core/diagnostic.cb";
+import "../core/source_span.cb";
+import "../core/identifier_table.cb";
+import "../core/typed_pool.cb";
+import <std::string>;
+
+fn append_diagnostic(mut std::string& output, std::string_view text, source_span span,
+                     std::string_view message) {
+    json_append(@output, "{\"range\":");
+    usize length = span.length;
+    if (length == 0 && span.offset < text.size()) { length = 1; }
+    write_range(@output, text, span.offset, length);
+    json_append(@output, ",\"severity\":1,\"source\":\"rtslc\",\"message\":");
+    json_string(@output, message);
+    json_append(@output, "}");
+}
+
+fn append_diagnostics(mut std::string& output, std::string_view text, diagnostic_queue& diagnostics) {
+    for (i32 index = 0; index < diagnostics.entries.size(); ++index) {
+        if (index != 0) { json_append(@output, ","); }
+        diagnostic& entry = diagnostics.entries[index];
+        append_diagnostic(@output, text, entry.span, entry.message);
+    }
+}
+
+// Use the compiler's actual lexer, parser, type lowering and IR verifier on
+// the in-memory editor snapshot. Do not write an artifact or re-interpret RTSL.
+export fn analyze_diagnostics(mut std::string& output, std::string_view text) {
+    source_file source;
+    json_append(@source.contents, text);
+    diagnostic_queue lexical_diagnostics;
+    json_append(@output, "[");
+    if (!lex(@source, @lexical_diagnostics)) {
+        append_diagnostics(@output, text, lexical_diagnostics);
+    } else {
+        parser syntax;
+        if (!parse(@syntax, @source)) {
+            append_diagnostics(@output, text, syntax.diagnostics);
+        } else {
+            lowering_context lowering(source, syntax.tree, syntax.natives);
+            if (!lower_program(@lowering, @source)) {
+                append_diagnostics(@output, text, lowering.diagnostics);
+            } else if (!verify_ir(lowering.ir)) {
+                source_span span;
+                append_diagnostic(@output, text, span, "internal error: invalid RTSL IR");
+            }
+        }
+    }
+    json_append(@output, "]");
+}
+
+// A parsed declaration starts at its first token. Scan only its syntax
+// delimiters to determine the span; identifier selection uses AST symbols.
+fn declaration_end(source_file& source, i32 start) -> i32 {
+    i32 braces = 0;
+    for (i32 index = start; index < source.tokens.size(); ++index) {
+        token_kind kind = source.tokens[index].kind;
+        if (kind == token_kind::punc_lbrace) { ++braces; }
+        if (kind == token_kind::punc_rbrace) {
+            --braces;
+            if (braces == 0) { return index; }
+        }
+        if (kind == token_kind::punc_semicolon && braces == 0) { return index; }
+        if (kind == token_kind::end_of_file) { break; }
+    }
+    return start;
+}
+
+fn name_token(source_file& source, syntax_node& declaration, i32 last) -> i32 {
+    i32 result = declaration.token_index;
+    for (i32 index = declaration.token_index; index <= last; ++index) {
+        token& entry = source.tokens[index];
+        if (entry.kind == token_kind::identifier && entry.symbol == declaration.name) {
+            result = index;
+            if (declaration.kind == syntax_kind::function || declaration.kind == syntax_kind::record) {
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+fn symbol_kind(syntax_kind kind) -> usize {
+    switch (kind) {
+        case syntax_kind::record: return 23; // Struct
+        case syntax_kind::function: return 12;
+        case syntax_kind::field: return 8;
+        default: return 13; // Variable
+    }
+}
+
+fn append_symbol(mut std::string& output, source_file& source, syntax_tree& tree, i32 node) {
+    syntax_node& declaration = tree.nodes[node];
+    i32 last = declaration_end(source, declaration.token_index);
+    i32 selected = name_token(source, declaration, last);
+    source_span start = source.tokens[declaration.token_index].span;
+    source_span end = source.tokens[last].span;
+    source_span name = source.tokens[selected].span;
+    std::string_view text(source.contents);
+    json_append(@output, "{\"name\":");
+    json_string(@output, source.identifiers.find(declaration.name));
+    json_append(@output, ",\"kind\":");
+    json_number(@output, symbol_kind(declaration.kind));
+    if (declaration.kind == syntax_kind::function) {
+        // Distinguish same-name paired stage entries in the outline.
+        i32 attribute = declaration.attributes;
+        while (attribute != 0) {
+            syntax_node& entry = tree.nodes[attribute];
+            if (source.identifiers.find(entry.name).equals("stage") && entry.value_count == 1) {
+                json_append(@output, ",\"detail\":");
+                json_string(@output, source.spelling(entry.value_first));
+                break;
+            }
+            attribute = entry.next;
+        }
+    }
+    json_append(@output, ",\"range\":");
+    write_range(@output, text, start.offset, end.offset + end.length - start.offset);
+    json_append(@output, ",\"selectionRange\":");
+    write_range(@output, text, name.offset, name.length);
+    if (declaration.kind == syntax_kind::record) {
+        json_append(@output, ",\"children\":[");
+        i32 field = declaration.first;
+        bool first = true;
+        while (field != 0) {
+            if (!first) { json_append(@output, ","); }
+            append_symbol(@output, source, tree, field);
+            first = false;
+            field = tree.nodes[field].next;
+        }
+        json_append(@output, "]");
+    }
+    json_append(@output, "}");
+}
+
+export fn analyze_symbols(mut std::string& output, std::string_view text) {
+    source_file source;
+    json_append(@source.contents, text);
+    diagnostic_queue lexical_diagnostics;
+    json_append(@output, "[");
+    if (lex(@source, @lexical_diagnostics)) {
+        parser syntax;
+        discard parse(@syntax, @source);
+        i32 declaration = syntax.tree.nodes[syntax.tree.root].first;
+        bool first = true;
+        while (declaration != 0) {
+            if (!first) { json_append(@output, ","); }
+            append_symbol(@output, source, syntax.tree, declaration);
+            first = false;
+            declaration = syntax.tree.nodes[declaration].next;
+        }
+    }
+    json_append(@output, "]");
+}

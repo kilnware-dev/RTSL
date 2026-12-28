@@ -1,0 +1,128 @@
+include "json.cb";
+include <clib>;
+include <std>;
+
+import "json.cb";
+import <clib>;
+import <std::string>;
+
+extern "C" fn fflush(mut void* stream) -> i32;
+
+concept lsp_windows { typename std::platform::Windows; }
+meta if (lsp_windows) {
+    extern "C" fn _setmode(i32 descriptor, i32 mode) -> i32;
+}
+
+export fn configure_transport() -> bool {
+    // LSP lengths count bytes and its headers end in CRLF on every platform.
+    // Disable the Windows CRT's text conversion on the two protocol streams.
+    meta if (lsp_windows) {
+        if (_setmode(0, 0x8000) == -1) { return false; }
+        if (_setmode(1, 0x8000) == -1) { return false; }
+    }
+    return true;
+}
+
+export enum class frame_status : u08 {
+    message,
+    eof,
+    invalid
+}
+
+fn lower_ascii(u08 byte) -> u08 {
+    if (byte >= 65 && byte <= 90) { return byte + 32; }
+    return byte;
+}
+
+fn length_header(std::string_view header) -> bool {
+    std::string_view prefix("content-length:");
+    if (header.size() < prefix.size()) { return false; }
+    for (usize index = 0; index < prefix.size(); ++index) {
+        if (lower_ascii((u08)header.data()[index]) != (u08)prefix.data()[index]) { return false; }
+    }
+    return true;
+}
+
+fn horizontal_space(u08 byte) -> bool { return byte == 32 || byte == 9; }
+
+fn valid_header(std::string_view header) -> bool {
+    usize index = 0;
+    while (index < header.size() && header.data()[index] != ':') {
+        u08 byte = (u08)header.data()[index];
+        bool letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122);
+        bool digit = byte >= 48 && byte <= 57;
+        bool punctuation = byte == 33 || byte == 35 || byte == 36 || byte == 37 ||
+            byte == 38 || byte == 39 || byte == 42 || byte == 43 || byte == 45 ||
+            byte == 46 || byte == 94 || byte == 95 || byte == 96 || byte == 124 || byte == 126;
+        if (!letter && !digit && !punctuation) { return false; }
+        ++index;
+    }
+    if (index == 0 || index == header.size()) { return false; }
+    ++index;
+    while (index < header.size()) {
+        u08 byte = (u08)header.data()[index++];
+        if (byte != 9 && (byte < 32 || byte > 126)) { return false; }
+    }
+    return true;
+}
+
+export fn read_frame(mut std::string& body) -> frame_status {
+    // A bounded frame keeps malformed editor traffic from exhausting memory.
+    const usize max_body = 16 * 1024 * 1024;
+    const usize max_header = 8192;
+    usize header_bytes = 0;
+    usize length = 0;
+    bool found_length = false;
+    while (true) {
+        std::string line;
+        i32 byte = clib::getchar();
+        if (byte < 0 && header_bytes == 0) { return frame_status::eof; }
+        while (byte != 13) {
+            if (byte < 0 || byte == 10 || ++header_bytes > max_header) { return frame_status::invalid; }
+            json_byte(@line, (u08)byte);
+            byte = clib::getchar();
+        }
+        if (clib::getchar() != 10) { return frame_status::invalid; }
+        header_bytes += 2;
+        if (header_bytes > max_header) { return frame_status::invalid; }
+        if (line.empty()) { break; }
+        if (!valid_header(std::string_view(line))) { return frame_status::invalid; }
+        if (!length_header(std::string_view(line))) { continue; }
+        if (found_length) { return frame_status::invalid; }
+        found_length = true;
+        usize index = 15;
+        while (index < line.size() && horizontal_space((u08)line.data()[index])) { ++index; }
+        usize digits = 0;
+        while (index < line.size()) {
+            u08 digit = (u08)line.data()[index];
+            if (digit < 48 || digit > 57) { break; }
+            if (length > (max_body - (usize)(digit - 48)) / 10) { return frame_status::invalid; }
+            length = length * 10 + (usize)(digit - 48);
+            ++digits;
+            ++index;
+        }
+        while (index < line.size() && horizontal_space((u08)line.data()[index])) { ++index; }
+        if (index != line.size() || digits == 0) { return frame_status::invalid; }
+    }
+    if (!found_length || length == 0) { return frame_status::invalid; }
+    for (usize index = 0; index < length; ++index) {
+        i32 byte = clib::getchar();
+        if (byte < 0) { return frame_status::invalid; }
+        json_byte(@body, (u08)byte);
+    }
+    return frame_status::message;
+}
+
+export fn write_frame(std::string_view message) {
+    std::string header;
+    json_append(@header, "Content-Length: ");
+    json_number(@header, message.size());
+    json_append(@header, "\r\n\r\n");
+    for (usize index = 0; index < header.size(); ++index) {
+        clib::putchar((i32)(u08)header.data()[index]);
+    }
+    for (usize index = 0; index < message.size(); ++index) {
+        clib::putchar((i32)(u08)message.data()[index]);
+    }
+    discard fflush(nullptr);
+}

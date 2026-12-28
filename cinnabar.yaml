@@ -42,6 +42,9 @@ targets:
   rtslc:
     type: executable
     entry: src/main.cb
+  rtsl-lsp:
+    type: executable
+    entry: src/lsp/main.cb
   ir-verify-tests:
     type: executable
     entry: tests/verify.cb

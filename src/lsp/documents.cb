@@ -1,0 +1,107 @@
+include "../core/typed_pool.cb";
+include "json.cb";
+include <std>;
+
+import "../core/typed_pool.cb";
+import "json.cb";
+import <std::string>;
+
+export class lsp_document {
+    std::string uri;
+    std::string text;
+    std::string version;
+    i32 version_number;
+    bool active;
+}
+
+export class document_store {
+    typed_pool<lsp_document> entries;
+
+    fn find(this, std::string_view uri) -> i32 {
+        for (i32 index = 0; index < this.entries.size(); ++index) {
+            lsp_document& entry = this.entries[index];
+            if (entry.active && std::string_view(entry.uri).equals(uri)) { return index; }
+        }
+        return -1;
+    }
+
+    fn open(mut this, std::string_view uri) -> i32 {
+        i32 index = this.find(uri);
+        if (index >= 0) { return index; }
+        for (i32 slot = 0; slot < this.entries.size(); ++slot) {
+            if (!this.entries[slot].active) { index = slot; break; }
+        }
+        if (index < 0) { index = @this.entries.append(); }
+        mut lsp_document& entry = this.entries[index];
+        @entry.uri.clear();
+        json_append(@entry.uri, uri);
+        entry.active = true;
+        return index;
+    }
+
+    fn close(mut this, i32 index) {
+        mut lsp_document& entry = this.entries[index];
+        entry.active = false;
+        @entry.uri.clear();
+        @entry.text.clear();
+        @entry.version.clear();
+    }
+}
+
+export class lsp_position {
+    usize line;
+    usize character;
+}
+
+// The lexer uses byte offsets. LSP defaults to UTF-16 code units; derive each
+// endpoint from the actual source, including CRLF and non-BMP characters.
+// A cursor amortizes coordinate translation for a sorted token stream.
+export class lsp_position_cursor {
+    lsp_position position;
+    usize offset;
+
+    fn advance_to(mut this, std::string_view source, usize end) -> lsp_position {
+        if (end > source.size()) { end = source.size(); }
+        while (this.offset < end) {
+            u08 byte = (u08)source.data()[this.offset];
+            if (byte == 13) {
+                ++this.position.line;
+                this.position.character = 0;
+            } else if (byte == 10) {
+                if (this.offset == 0 || (u08)source.data()[this.offset - 1] != 13) {
+                    ++this.position.line;
+                }
+                this.position.character = 0;
+            } else if (byte >= 240 && byte <= 244) {
+                this.position.character += 2;
+            } else if (byte < 128 || byte >= 192) {
+                ++this.position.character;
+            }
+            ++this.offset;
+        }
+        return this.position;
+    }
+}
+
+fn position_at(std::string_view source, usize offset) -> lsp_position {
+    lsp_position_cursor cursor;
+    return @cursor.advance_to(source, offset);
+}
+
+fn write_position(mut std::string& output, lsp_position value) {
+    json_append(@output, "{\"line\":");
+    json_number(@output, value.line);
+    json_append(@output, ",\"character\":");
+    json_number(@output, value.character);
+    json_append(@output, "}");
+}
+
+export fn write_range(mut std::string& output, std::string_view source, usize offset, usize length) {
+    if (offset > source.size()) { offset = source.size(); }
+    if (length > source.size() - offset) { length = source.size() - offset; }
+    json_append(@output, "{\"start\":");
+    write_position(@output, position_at(source, offset));
+    json_append(@output, ",\"end\":");
+    write_position(@output, position_at(source, offset + length));
+    json_append(@output, "}");
+}

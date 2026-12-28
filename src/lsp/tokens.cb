@@ -1,0 +1,192 @@
+include "json.cb";
+include "documents.cb";
+include "../frontend/source.cb";
+include "../frontend/token.cb";
+include "../frontend/lexer/lexer.cb";
+include "../frontend/parser/parser.cb";
+include "../frontend/parser/declaration.cb";
+include "../frontend/ast/syntax.cb";
+include "../frontend/ast/native_types.cb";
+include "../core/diagnostic.cb";
+include "../core/source_span.cb";
+include "../core/typed_pool.cb";
+
+import "json.cb";
+import "documents.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../frontend/lexer/lexer.cb";
+import "../frontend/parser/parser.cb";
+import "../frontend/parser/declaration.cb";
+import "../frontend/ast/syntax.cb";
+import "../frontend/ast/native_types.cb";
+import "../core/diagnostic.cb";
+import "../core/source_span.cb";
+import "../core/typed_pool.cb";
+import <std::string>;
+
+// Ordered exactly as the legend advertised during initialization.
+enum class highlight : u08 {
+    keyword,
+    type,
+    function,
+    variable,
+    parameter,
+    property,
+    number,
+    string,
+    operation,
+    decorator,
+    none
+}
+
+fn lexical_highlight(token& entry, native_types& natives) -> highlight {
+    token_kind kind = entry.kind;
+    switch (kind) {
+        case token_kind::integer: fallthrough;
+        case token_kind::floating: return highlight::number;
+        case token_kind::string_literal: return highlight::string;
+        case token_kind::kw_void: fallthrough;
+        case token_kind::kw_bool: fallthrough;
+        case token_kind::kw_i32: fallthrough;
+        case token_kind::kw_u32: fallthrough;
+        case token_kind::kw_f32: return highlight::type;
+        case token_kind::identifier: {
+            if (natives.lookup(entry.symbol) != native_type_kind::none) { return highlight::type; }
+            return highlight::none;
+        }
+        default: break;
+    }
+    if ((u16)kind >= (u16)token_kind::kw_class && (u16)kind <= (u16)token_kind::kw_emit) {
+        return highlight::keyword;
+    }
+    if ((u16)kind >= (u16)token_kind::punc_arrow && (u16)kind <= (u16)token_kind::punc_pipepipe) {
+        return highlight::operation;
+    }
+    return highlight::none;
+}
+
+fn mark_token(mut typed_pool<highlight>& classifications, source_file& source,
+              i32 token_index, i32 symbol, highlight kind) {
+    if (token_index < 0 || token_index >= classifications.size()) { return; }
+    token& entry = source.tokens[token_index];
+    if (symbol == 0 || entry.symbol != symbol) { return; }
+    classifications[token_index] = kind;
+}
+
+fn mark_decl_name(mut typed_pool<highlight>& classifications, source_file& source,
+                  syntax_tree& tree, syntax_node& declaration, highlight kind) {
+    i32 index = declaration.token_index;
+    if (declaration.kind == syntax_kind::record || declaration.kind == syntax_kind::function) {
+        ++index;
+    } else {
+        if (declaration.type == 0) { return; }
+        index = tree.nodes[declaration.type].token_index + 1;
+        i32 depth = 0;
+        while (index < source.tokens.size()) {
+            token_kind token = source.tokens[index].kind;
+            if (token == token_kind::punc_lchevron) { ++depth; }
+            else if (token == token_kind::punc_rchevron) { --depth; }
+            else if (depth == 0) { break; }
+            ++index;
+        }
+    }
+    mark_token(@classifications, source, index, declaration.name, kind);
+}
+
+fn classify_declarations(mut typed_pool<highlight>& classifications, source_file& source,
+                         syntax_tree& tree) {
+    for (i32 index = 1; index < tree.nodes.size(); ++index) {
+        syntax_node& node = tree.nodes[index];
+        switch (node.kind) {
+            case syntax_kind::record: {
+                mark_decl_name(@classifications, source, tree, node, highlight::type);
+                break;
+            }
+            case syntax_kind::function: {
+                mark_decl_name(@classifications, source, tree, node, highlight::function);
+                break;
+            }
+            case syntax_kind::field: {
+                mark_decl_name(@classifications, source, tree, node, highlight::property);
+                break;
+            }
+            case syntax_kind::parameter: {
+                mark_decl_name(@classifications, source, tree, node, highlight::parameter);
+                break;
+            }
+            case syntax_kind::uniform: fallthrough;
+            case syntax_kind::variable: {
+                mark_decl_name(@classifications, source, tree, node, highlight::variable);
+                break;
+            }
+            case syntax_kind::type_name: {
+                mark_token(@classifications, source, node.token_index, node.name, highlight::type);
+                break;
+            }
+            case syntax_kind::member: {
+                mark_token(@classifications, source, node.token_index, node.name, highlight::property);
+                break;
+            }
+            case syntax_kind::reference: {
+                mark_token(@classifications, source, node.token_index, node.name, highlight::variable);
+                break;
+            }
+            case syntax_kind::attribute: {
+                mark_token(@classifications, source, node.token_index, node.name, highlight::decorator);
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+// Emit semantic tokens supported by actual compiler token and AST kinds.
+// When source is incomplete, the lexer and partial parser still supply the
+// unambiguous prefix; unresolved identifiers get no speculative classification.
+export fn analyze_tokens(mut std::string& output, std::string_view text) {
+    source_file source;
+    json_append(@source.contents, text);
+    diagnostic_queue lexical_diagnostics;
+    bool lexed = lex(@source, @lexical_diagnostics);
+    parser syntax;
+    if (lexed) {
+        discard parse(@syntax, @source);
+    } else {
+        @syntax.natives.register(@source);
+    }
+    typed_pool<highlight> classifications;
+    for (i32 index = 0; index < source.tokens.size(); ++index) {
+        i32 entry = @classifications.append();
+        classifications[entry] = lexical_highlight(source.tokens[index], syntax.natives);
+    }
+    if (lexed) { classify_declarations(@classifications, source, syntax.tree); }
+
+    json_append(@output, "{\"data\":[");
+    lsp_position_cursor cursor;
+    lsp_position previous;
+    bool first = true;
+    for (i32 index = 0; index < source.tokens.size(); ++index) {
+        highlight kind = classifications[index];
+        if (kind == highlight::none) { continue; }
+        token& entry = source.tokens[index];
+        lsp_position start = @cursor.advance_to(text, entry.span.offset);
+        lsp_position end = @cursor.advance_to(text, entry.span.offset + entry.span.length);
+        if (start.line != end.line || start.character >= end.character) { continue; }
+        if (!first) { json_append(@output, ","); }
+        usize line_delta = start.line - previous.line;
+        usize column_delta = start.character;
+        if (line_delta == 0) { column_delta -= previous.character; }
+        json_number(@output, line_delta);
+        json_append(@output, ",");
+        json_number(@output, column_delta);
+        json_append(@output, ",");
+        json_number(@output, end.character - start.character);
+        json_append(@output, ",");
+        json_number(@output, (usize)kind);
+        json_append(@output, ",0");
+        previous = start;
+        first = false;
+    }
+    json_append(@output, "]}");
+}
