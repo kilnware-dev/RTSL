@@ -1,4 +1,7 @@
 RTSL native helper-call milestone, unbuilt WIP
+
+For the subsequent verified native integer proof see native-integer-wip.txt.
+The timings and scope below are historical helper milestone A.
 =============================================
 
 Parent exact verified CFG checkpoint: 3e19ff07848e691262463f5cf815575b3c7eae46.

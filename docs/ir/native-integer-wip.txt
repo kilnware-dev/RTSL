@@ -42,3 +42,87 @@ private native plan guard/malformed boundary tests. No test has yet run
 on this recovery batch; next step is one grouped native and compiler
 build using coordinated shared toolchain, then exact focused and full
 verification. No renderer/main/language parser changes.
+
+Verified continuation (native checked integer milestone B)
+-----------------------------------------------------------
+
+The batched core and fixture source now builds and passes with Linux
+LLVM22.1.8 and shared exact Crucible 66f56fe (0.2.0 edition 12-2026 CBI-7,
+binary SHA256 1e8990ec2561b082dd8f40713f6408d6fc3b324b574f4fc736cf5f2dd5e5a105).
+The only post-batch code change was the actual RTSL test fixture dispatch:
+existing grammar requires a block after else, so mutually exclusive mode
+tests use independent if blocks. No compiler/parser or native core changes
+were needed after the focused build. No new unsigned literal or convert
+semantics.
+
+The optional native provider accepts canonical record inputs containing
+f32, i32 and u32 scalars/vectors, all represented as exact 32-bit words in
+canonical field/component order. A caller supplies the corresponding raw
+bits; this is not an implicit numeric conversion or a general host/GPU
+layout ABI. Bool input and integer stage output remain rejected. Stage
+outputs are still f32-only. Signed internal literals use canonical i32
+payload bits; canonical unsigned literals still fail the existing reader
+and private plan literal validation. Integer vectors, scalar splats,
+constructs, signed/unsigned order and maximum follow the existing
+reference semantics; boolean vector and convert remain unsupported.
+
+Signed +, -, *, negation and division compute in widened i64 (all signed
+i32 products fit i64). Integer divide-zero is guarded before any divide;
+i32 min/-1 is representable in i64 and fails the final i32 range check
+before truncation. Unsigned arithmetic is modulo 2^32; unsigned divide
+is guarded zero; compares distinguish signed and unsigned bit patterns.
+The LLVM generated module audit now rejects nsw/nuw/exact assumptions
+and fast-math flags in addition to prior direct validated call audit,
+resolver-disabled inactive platform and LLVM verification. Extended
+typed execution failure distinguishes signed_overflow and
+integer_divide_by_zero, preserving original canonical function/PC and
+attempted-step accounting. Vector lanes follow the reference order; a
+later-lane failure cannot commit any output.
+
+Tests:
+- Actual compiler-emitted integer.rtsl, seven selected fragment entries
+  with canonical i32/u32 scalar and vec<2,i32>/vec<2,u32> fields. The
+  separate native and unchanged Rutile 4ea8dbf reference harnesses
+  assert exact input types/width, assign raw words or corresponding
+  typed components, and execute identical fixture cases. All 79 typed
+  cases (632 outcome/function/PC/steps/output words) are bit-identical.
+  Independent expected outcomes cover signed negative division, i32
+  min/-1, divide zero, signed add/sub/mul/negate overflow, maximum,
+  u32 wrapping add/sub/multiply/negate, unsigned division and high-bit
+  ordering, vector arithmetic/splats/constructs, lane-order failure
+  precedence (zero division vs overflow), helper arithmetic overflow
+  at the child identity, and existing signed sum loop with bounded
+  fuel. Every failing invocation retains all four output sentinels.
+  Seven native stage owners each compile and destruct exactly once.
+  Compiler-emitted bool input and integer vertex output are explicitly
+  rejected by the proof. A canonical artifact containing unsupported
+  unsigned literal is rejected by the unchanged canonical reader.
+- Private structured plan test guard/min/-1/zero-divide, exact fuel
+  before operation, raw integer word, invalid unsigned literal, boolean
+  input, integer output, mixed signedness, integer dot and previous
+  CFG/helper/hostile/provenance/resolver checks pass.
+- Previous 5464-word differential (real cube and all voxel stages,
+  helper frame/budget/failure) is still exactly bit-identical; original
+  native fixture and compiler CLI/LSP/RTSD1/IR verifier/layout/binary32
+  regressions all rebuilt and passed.
+
+Meaningful focused build/verification: clean bridge build 12.881s,
+rtslc 8.742s, focused integer executable builds 2.311s and 1.374s,
+typed differential ~0.94s. One final suite: rtsl-lsp 8.782s,
+private bridge tests ~0.23s, prior differential ~0.88s, B differential
+~0.92s. No repeated A performance benchmark. Prior A benchmark remains
+historical isolated terrain timing, not renderer speed.
+
+Reproduction after native bridge and rtslc build (Linux toolchain and
+Rutile 4ea8dbf sibling checkout; see native-helper-wip.txt for prior
+regressions), from tests/native:
+  ../../.build/debug/rtslc integer.rtsl -o .build/integer.rtslir
+  ../../.build/debug/rtslc integer-boundaries.rtsl -o .build/integer-boundaries.rtslir
+  crucible --batch build cinnabar.yaml integer-native-tests
+  crucible --batch build cinnabar.yaml integer-reference-tests
+  python3 integer_checks.py .build/debug/integer-native-tests .build/debug/integer-reference-tests \
+      .build/integer.rtslir .build/integer-boundaries.rtslir unsigned-literal.rtslir
+  python3 bridge_checks.py ../../native/llvm/.build/librtsl_llvm.so
+
+No production Rutile changes, full renderer replacement, Windows native
+JIT, shader resource sampling or debugger/VSIX integration claimed.
