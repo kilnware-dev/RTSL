@@ -16,7 +16,7 @@ import "../core/typed_pool.cb";
 import "../core/diagnostic.cb";
 import "../core/symbol_map.cb";
 
-export fn add_local(mut lowering_context& context, i32 name, i32 type, bool parameter) -> i32 {
+export fn add_local(mut lowering_context& context, i32 name, i32 type, bool parameter, i32 debug_node) -> i32 {
     if (type <= context.primitives.void_type) {
         diagnose(@context, "invalid local type");
         return -1;
@@ -28,6 +28,10 @@ export fn add_local(mut lowering_context& context, i32 name, i32 type, bool para
     }
 
     i32 id = @context.ir.locals.append();
+    if (context.debug_enabled && context.debug_locals.size() < 1000000) {
+        i32 mapped = @context.debug_locals.append();
+        context.debug_locals[mapped] = debug_node;
+    }
     context.ir.locals[id].name = name;
     context.ir.locals[id].type = type;
     context.ir.locals[id].parameter = parameter;
@@ -40,6 +44,7 @@ export fn lower_block(mut lowering_context& context, i32 block, bool outer) -> b
     i32 statement = context.syntax.nodes[block].first;
     while (statement != 0 && !context.diagnostics.failed()) {
         context.current_node = statement;
+        context.debug_node = statement;
         if (terminated) {
             diagnose(@context, "unreachable statement");
             break;
@@ -136,7 +141,7 @@ fn lower_variable(mut lowering_context& context, syntax_node& syntax, bool outer
     } else {
         value = append_instruction(@context, opcode::zero, type, -1, -1, -1, -1);
     }
-    i32 local = add_local(@context, syntax.name, type, false);
+    i32 local = add_local(@context, syntax.name, type, false, context.debug_node);
     if (local < 0 || context.diagnostics.failed()) {
         return;
     }

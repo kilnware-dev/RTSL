@@ -1,0 +1,297 @@
+include "../intermediate/context.cb";
+include "../ir/write.cb";
+include "../core/source_span.cb";
+include <clib>;
+
+import "../intermediate/context.cb";
+import "../ir/write.cb";
+import "../ir/module.cb";
+import "../frontend/ast/syntax.cb";
+import "../frontend/source.cb";
+import "../frontend/token.cb";
+import "../core/source_span.cb";
+import "../core/typed_pool.cb";
+import <clib>;
+import <std::string>;
+import "../core/file.cb";
+import <std::error>;
+
+extern "C" fn tmpfile() -> mut void*;
+extern "C" fn rewind(mut void* stream);
+extern "C" fn fflush(mut void* stream) -> i32;
+extern "C" fn fgetc(mut void* stream) -> i32;
+extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
+
+// RTSD1: magic, six little-endian u32 values (version and five counts),
+// exact source and canonical IR bytes, then fixed-size rows in IR ID order.
+// Functions: id, byte offset, byte length. Instructions: function, id,
+// anchor kind, byte offset, byte length. Locals: function, id, declaration
+// byte offset/length, parameter flag. Zero-length local anchor is synthetic.
+// No lexical lifetime or runtime value availability is represented.
+meta const usize debug_byte_limit = 16 * 1024 * 1024;
+
+enum class debug_status : u08 {
+    success,
+    read_failure,
+    write_failure,
+    inconsistent_map,
+    exceeds_limit,
+    mismatch,
+    existing_output
+}
+
+fn write_word(mut void* stream, u32 value) {
+    for (u32 shift = 0; shift < 32; shift += 8) {
+        fputc((i32)((value >> shift) & 255), stream);
+    }
+}
+
+fn anchor_for(lowering_context& context, i32 node) -> source_span | std::no_value {
+    source_span span;
+    if (node == 0) {
+        return span;
+    }
+    if (node < 0 || node >= context.syntax.nodes.size()) {
+        return std::no_value();
+    }
+    i32 token_index = context.syntax.nodes[node].token_index;
+    if (token_index < 0 || token_index >= context.source.tokens.size()) {
+        return std::no_value();
+    }
+    span = context.source.tokens[token_index].span;
+    if (span.length == 0 || span.offset > context.source.contents.size() ||
+        span.length > context.source.contents.size() - span.offset) {
+        return std::no_value();
+    }
+    return span;
+}
+
+fn write_anchor(mut void* stream, source_span span) {
+    write_word(stream, (u32)span.offset);
+    write_word(stream, (u32)span.length);
+}
+
+fn write_rows(lowering_context& context, mut void* output) -> debug_status {
+    // Dense tables are derived only from successful lowering of verified IR.
+    if (context.debug_functions.size() != context.ir.functions.size() ||
+        context.debug_instructions.size() != context.ir.instructions.size() ||
+        context.debug_locals.size() != context.ir.locals.size()) {
+        return debug_status::inconsistent_map;
+    }
+    for (i32 id = 0; id < context.ir.functions.size(); ++id) {
+        source_span span = anchor_for(context, context.debug_functions[id]) ?? {
+            case source_span value: yield value;
+            default: return debug_status::inconsistent_map;
+        };
+        if (span.length == 0) {
+            return debug_status::inconsistent_map;
+        }
+        write_word(output, (u32)id);
+        write_anchor(output, span);
+    }
+    for (i32 id = 0; id < context.ir.functions.size(); ++id) {
+        ir_function& function = context.ir.functions[id];
+        for (i32 index = 0; index < function.instruction_count; ++index) {
+            i32 pc = function.first_instruction + index;
+            source_span span = anchor_for(context, context.debug_instructions[pc]) ?? {
+                case source_span value: yield value;
+                default: return debug_status::inconsistent_map;
+            };
+            write_word(output, (u32)id);
+            write_word(output, (u32)pc);
+            write_word(output, (u32)(span.length != 0));
+            write_anchor(output, span);
+        }
+    }
+    for (i32 id = 0; id < context.ir.functions.size(); ++id) {
+        ir_function& function = context.ir.functions[id];
+        for (i32 index = 0; index < function.local_count; ++index) {
+            i32 local = function.first_local + index;
+            source_span span = anchor_for(context, context.debug_locals[local]) ?? {
+                case source_span value: yield value;
+                default: return debug_status::inconsistent_map;
+            };
+            write_word(output, (u32)id);
+            write_word(output, (u32)local);
+            write_anchor(output, span);
+            write_word(output, (u32)context.ir.locals[local].parameter);
+        }
+    }
+    if (ferror(output) != 0) {
+        return debug_status::write_failure;
+    }
+    return debug_status::success;
+}
+
+fn stream_length(mut void* stream, mut usize& count) -> debug_status {
+    if (fflush(stream) != 0) {
+        return debug_status::write_failure;
+    }
+    rewind(stream);
+    count = 0;
+    while (fgetc(stream) >= 0) {
+        if (count == debug_byte_limit) {
+            return debug_status::exceeds_limit;
+        }
+        ++count;
+    }
+    if (ferror(stream) != 0) {
+        return debug_status::read_failure;
+    }
+    rewind(stream);
+    return debug_status::success;
+}
+
+fn copy_stream(mut void* source, mut void* output) -> debug_status {
+    rewind(source);
+    i32 value = fgetc(source);
+    while (value >= 0) {
+        if (fputc(value, output) < 0) {
+            return debug_status::write_failure;
+        }
+        value = fgetc(source);
+    }
+    if (ferror(source) != 0) {
+        return debug_status::read_failure;
+    }
+    return debug_status::success;
+}
+
+fn write_map(lowering_context& context, mut void* ir, usize ir_count, mut void* map) -> debug_status {
+    if (context.source.contents.size() > debug_byte_limit || ir_count > debug_byte_limit ||
+        context.ir.functions.size() > 1000000 || context.ir.instructions.size() > 1000000 ||
+        context.ir.locals.size() > 1000000) {
+        return debug_status::exceeds_limit;
+    }
+    u08[8] magic = {82, 84, 83, 68, 13, 10, 26, 10};
+    for (usize index = 0; index < 8; ++index) {
+        fputc((i32)magic[index], map);
+    }
+    write_word(map, 1);
+    write_word(map, (u32)context.source.contents.size());
+    write_word(map, (u32)ir_count);
+    write_word(map, (u32)context.ir.functions.size());
+    write_word(map, (u32)context.ir.instructions.size());
+    write_word(map, (u32)context.ir.locals.size());
+    for (usize index = 0; index < context.source.contents.size(); ++index) {
+        fputc((i32)(u08)context.source.contents.data()[index], map);
+    }
+    debug_status copied = copy_stream(ir, map);
+    if (copied != debug_status::success) {
+        return copied;
+    }
+    return write_rows(context, map);
+}
+
+// Independent regeneration is the v1 validator: exact byte comparison against
+// a freshly lowered source snapshot and its canonical IR. Never allocate or
+// follow counts/offsets supplied by the untrusted file.
+fn compare_file(mut void* expected, char* path) -> debug_status {
+    mut void* actual = clib::fopen(path, "rb");
+    if (actual == nullptr) {
+        return debug_status::read_failure;
+    }
+    rewind(expected);
+    debug_status status = debug_status::success;
+    while (true) {
+        i32 wanted = fgetc(expected);
+        i32 received = fgetc(actual);
+        if (wanted != received) {
+            status = debug_status::mismatch;
+            break;
+        }
+        if (wanted < 0) {
+            break;
+        }
+    }
+    if (ferror(expected) != 0 || ferror(actual) != 0) {
+        status = debug_status::read_failure;
+    }
+    clib::fclose(actual);
+    return status;
+}
+
+fn exists_readable(char* path) -> bool {
+    mut void* probe = clib::fopen(path, "rb");
+    if (probe == nullptr) {
+        return false;
+    }
+    clib::fclose(probe);
+    return true;
+}
+
+fn publish_pair(mut void* ir, mut void* map, char* ir_path, char* map_path) -> debug_status {
+    if (exists_readable(ir_path) || exists_readable(map_path)) {
+        return debug_status::existing_output;
+    }
+    mut void* ir_output = clib::fopen(ir_path, "wbx");
+    if (ir_output == nullptr) {
+        return debug_status::existing_output;
+    }
+    mut void* map_output = clib::fopen(map_path, "wbx");
+    if (map_output == nullptr) {
+        clib::fclose(ir_output);
+        clib::puts("debug IR output created but pair incomplete; inspect before removing");
+        return debug_status::existing_output;
+    }
+    debug_status status = copy_stream(ir, ir_output);
+    if (status == debug_status::success) {
+        status = copy_stream(map, map_output);
+    }
+    i32 ir_closed = clib::fclose(ir_output);
+    i32 map_closed = clib::fclose(map_output);
+    if (ir_closed != 0 || map_closed != 0) {
+        status = debug_status::write_failure;
+    }
+    if (status != debug_status::success) {
+        // Cannot prove pathname identity after a failed write, so never remove
+        // either pathname. Report the incomplete uniquely-created pair.
+        clib::puts("debug outputs created but pair incomplete; inspect before removing");
+    }
+    return status;
+}
+
+export fn emit_debug_map(lowering_context& context, char* ir_path, char* map_path, bool verify) -> i32 {
+    mut void* ir = tmpfile();
+    mut void* map = tmpfile();
+    debug_status status = debug_status::write_failure;
+    if (ir != nullptr && map != nullptr && write_ir(context.source.identifiers, context.ir, ir)) {
+        usize ir_count = 0;
+        status = stream_length(ir, @ir_count);
+        if (status == debug_status::success) {
+            status = write_map(context, ir, ir_count, map);
+        }
+        if (status == debug_status::success && fflush(map) != 0) {
+            status = debug_status::write_failure;
+        }
+        if (status == debug_status::success) {
+            if (verify) {
+                status = compare_file(ir, ir_path);
+                if (status == debug_status::success) {
+                    status = compare_file(map, map_path);
+                }
+            } else {
+                status = publish_pair(ir, map, ir_path, map_path);
+            }
+        }
+    }
+    if (map != nullptr) {
+        clib::fclose(map);
+    }
+    if (ir != nullptr) {
+        clib::fclose(ir);
+    }
+    if (status == debug_status::success) {
+        return 0;
+    }
+    if (status == debug_status::existing_output) {
+        clib::puts("debug outputs must be new, distinct, writable files");
+    } else if (status == debug_status::mismatch) {
+        clib::puts("debug map or IR differs from exact independent source regeneration");
+    } else if (status == debug_status::exceeds_limit) {
+        clib::puts("debug map size limit exceeded");
+    } else {
+        clib::puts("cannot write or verify debug map");
+    }
+    return 1;
+}

@@ -94,6 +94,10 @@ export fn lower_function(mut lowering_context& context, i32 node) {
 
     i32 id = @context.ir.functions.append();
     context.current_function = id;
+    if (context.debug_enabled && context.debug_functions.size() < 1000000) {
+        i32 mapped = @context.debug_functions.append();
+        context.debug_functions[mapped] = node;
+    }
     mut ir_function& function = context.ir.functions[id];
     function.name = syntax.name;
     function.stage = stage;
@@ -108,7 +112,7 @@ export fn lower_function(mut lowering_context& context, i32 node) {
     while (parameter != 0 && !context.diagnostics.failed()) {
         syntax_node& entry = context.syntax.nodes[parameter];
         i32 type = resolve_type(@context, entry.type);
-        if (add_local(@context, entry.name, type, true) < 0) {
+        if (add_local(@context, entry.name, type, true, parameter) < 0) {
             return;
         }
         ++function.parameter_count;
@@ -133,6 +137,7 @@ export fn lower_function(mut lowering_context& context, i32 node) {
             diagnose(@context, "not all paths return a value");
             return;
         }
+        context.debug_node = 0;
         append_instruction(@context, opcode::ret, context.primitives.void_type, -1, -1, -1, -1);
     }
     function.local_count = context.ir.locals.size() - function.first_local;

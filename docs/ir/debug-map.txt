@@ -1,0 +1,44 @@
+RTSD1 optional source provenance prototype
+
+Generate with:
+  rtslc shader.rtsl -o shader.rtslir --debug-map shader.rtsd
+Verify:
+  rtslc --verify-debug-map shader.rtsd --input shader.rtsl --artifact shader.rtslir
+
+Debug generation stages canonical IR and map in anonymous temporary files before
+exclusive creation of both output files. Both must be new paths. Normal compile
+without --debug-map is unchanged. The pair is not atomically published; a write
+or exclusive-create failure can leave an incomplete newly-created output. Never
+remove a reported incomplete path automatically without checking its identity.
+
+Binary layout: bytes 52 54 53 44 0d 0a 1a 0a, then six unsigned 32-bit little-
+endian words: version (1), source-byte count, canonical RTSL-IR 2 byte count,
+function count, instruction count, local count. Then raw source and raw IR
+bytes (exact, including any trailing bytes), and fixed records in dense IR ID
+order. All fields are little-endian u32:
+  function:    id, token byte offset, token byte length
+  instruction: function id, global instruction id, anchor kind, byte offset,
+               byte length
+  local:       function id, global local id, declaration token byte offset,
+               byte length, parameter flag (0 or 1)
+Anchor kind 0 indicates synthetic lowering mechanics (offset/length zero),
+1 identifies a source token (not a full expression or statement extent).
+A zero-length local anchor denotes an anonymous lowering-created slot; named
+local anchors identify declaration tokens, NOT lexical or runtime liveness.
+Byte offsets preserve CRLF and UTF-8 bytes. Presentation coordinates are the
+responsibility of a future consumer using the exact embedded source snapshot.
+
+Source and IR byte counts are each capped at 16 MiB; each row count at 1,000,000.
+The verifier independently reads and lowers actual source, stages expected IR
+and map, and compares external IR and map byte-for-byte, rejecting any extra,
+missing, inconsistent or altered byte. It does not allocate according to an
+untrusted map header and is not a standalone decoding API. This is exact-source
+provenance, not a hash/signature or authenticated artifact. Normal shader CBI
+payload serialization is unchanged.
+
+Test: python tests/debug_map.py <path-to-rtslc>.
+This foundation does not implement a shader debugger, LLVM shader compilation,
+VSIX integration, runtime captures, buffer/texture inspection, or debug replay.
+Those follow separately reviewed contracts; existing sampled textures remain
+outside the supported RTSL language/IR. Linux native CLI tested; Windows C11
+exclusive file mode and VSIX integration not verified here.

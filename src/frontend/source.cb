@@ -15,6 +15,7 @@ import "token.cb";
 import <std::string>;
 import <std::string_view>;
 import <std::error>;
+import <std::limits>;
 import <clib>;
 import "../core/file.cb";
 
@@ -34,24 +35,42 @@ export class source_file {
     }
 }
 
-export fn read_source(mut source_file& source, char* path) -> bool {
+export enum class source_read_status : u08 {
+    success,
+    read_failure,
+    allocation_failure,
+    size_limit
+}
+
+export fn read_source_bounded(mut source_file& source, char* path, usize limit) -> source_read_status {
     mut void* stream = clib::fopen(path, "rb");
     if (stream == nullptr) {
-        return false;
+        return source_read_status::read_failure;
     }
     i32 character = fgetc(stream);
-    bool success = true;
-    while (character >= 0 && success) {
+    source_read_status status = source_read_status::success;
+    while (character >= 0 && status == source_read_status::success) {
+        if (source.contents.size() >= limit) {
+            status = source_read_status::size_limit;
+            break;
+        }
         @source.contents.push_back((char)character) ?? {
             case void: yield;
             default: {
-                success = false;
+                status = source_read_status::allocation_failure;
                 yield;
             }
         };
         character = fgetc(stream);
     }
-    success = success && ferror(stream) == 0;
+    if (status == source_read_status::success && ferror(stream) != 0) {
+        status = source_read_status::read_failure;
+    }
     clib::fclose(stream);
-    return success;
+    return status;
+}
+
+// Preserve the existing normal compilation caller contract.
+export fn read_source(mut source_file& source, char* path) -> bool {
+    return read_source_bounded(@source, path, usize::max) == source_read_status::success;
 }

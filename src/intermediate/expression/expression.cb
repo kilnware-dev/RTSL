@@ -157,9 +157,12 @@ export fn lower_expression(mut lowering_context& context, i32 node) -> typed_val
         diagnose(@context, "expression nesting limit exceeded");
         return typed_value();
     }
+    i32 enclosing_debug_node = context.debug_node;
+    context.debug_node = node;
     ++context.expression_depth;
     typed_value result = lower_expression_node(@context, node);
     --context.expression_depth;
+    context.debug_node = enclosing_debug_node;
     return result;
 }
 
@@ -172,6 +175,12 @@ fn lower_logical(mut lowering_context& context, syntax_node& syntax, typed_value
         return typed_value();
     }
     i32 local = @context.ir.locals.append();
+    if (context.debug_enabled && context.debug_locals.size() < 1000000) {
+        i32 mapped = @context.debug_locals.append();
+        context.debug_locals[mapped] = 0;
+    }
+    i32 enclosing_debug_node = context.debug_node;
+    context.debug_node = 0;
     context.ir.locals[local].type = boolean;
     i32 address = append_instruction(@context, opcode::local_address, boolean, local, -1, -1, -1);
     append_instruction(@context, opcode::store, context.primitives.void_type, address, left.value, -1, -1);
@@ -187,6 +196,7 @@ fn lower_logical(mut lowering_context& context, syntax_node& syntax, typed_value
     append_instruction(@context, opcode::store, context.primitives.void_type, address, right.value, -1, -1);
     context.ir.instructions[branch].b = context.ir.instructions.size();
     i32 value = append_instruction(@context, opcode::load, boolean, address, -1, -1, -1);
+    context.debug_node = enclosing_debug_node;
     return typed_value(boolean, value, false);
 }
 

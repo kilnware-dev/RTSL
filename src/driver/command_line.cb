@@ -19,6 +19,8 @@ export class command_line {
     char* identity;
     char* declarations;
     char* payload;
+    char* debug_map;
+    bool verify_debug_map;
     command_line_status status;
 }
 
@@ -69,9 +71,41 @@ fn parse_generator(i32 argc, char** argv) -> command_line {
     return result;
 }
 
+fn parse_debug_verification(i32 argc, char** argv) -> command_line {
+    command_line result;
+    result.status = command_line_status::invalid;
+    result.error = "expected --verify-debug-map MAP --input SOURCE --artifact IR";
+    if (argc != 7) {
+        return result;
+    }
+    result.debug_map = argv[2];
+    for (i32 index = 3; index < argc; index += 2) {
+        std::string_view key(argv[index]);
+        if (std::string_view(argv[index + 1]).empty()) {
+            return result;
+        }
+        if (key == "--input" && result.input == nullptr) {
+            result.input = argv[index + 1];
+        } else if (key == "--artifact" && result.output == nullptr) {
+            result.output = argv[index + 1];
+        } else {
+            return result;
+        }
+    }
+    if (std::string_view(result.debug_map).empty() || result.input == nullptr || result.output == nullptr) {
+        return result;
+    }
+    result.verify_debug_map = true;
+    result.status = command_line_status::valid;
+    return result;
+}
+
 export fn parse_command_line(i32 argc, char** argv) -> command_line {
     if (argc > 1 && std::string_view(argv[1]) == "--generate-interface")
         return parse_generator(argc, argv);
+    if (argc > 1 && std::string_view(argv[1]) == "--verify-debug-map") {
+        return parse_debug_verification(argc, argv);
+    }
     command_line result;
     std::string_view short_output("-o");
     std::string_view long_output("--output");
@@ -107,6 +141,21 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
             result.output = argv[index];
             continue;
         }
+        if (options && argument == "--debug-map") {
+            if (result.debug_map != nullptr || index + 1 >= argc) {
+                result.status = command_line_status::invalid;
+                result.error = "missing or repeated debug map option";
+                return result;
+            }
+            std::string_view value(argv[index + 1]);
+            if (value.empty() || value.starts_with(option_prefix)) {
+                result.status = command_line_status::invalid;
+                result.error = "expected file after debug map option";
+                return result;
+            }
+            result.debug_map = argv[++index];
+            continue;
+        }
         if (options && argument.starts_with(option_prefix)) {
             result.status = command_line_status::invalid;
             result.error = "unknown option";
@@ -131,12 +180,19 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
         result.status = command_line_status::invalid;
         result.error = "input and output must be different files";
     }
+    if (result.debug_map != nullptr && (input == std::string_view(result.debug_map) ||
+            output == std::string_view(result.debug_map))) {
+        result.status = command_line_status::invalid;
+        result.error = "source, IR, and debug map paths must be different files";
+    }
     return result;
 }
 
 export fn print_usage() {
     clib::puts("Usage: rtslc [options] input.rtsl");
     clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
+    clib::puts("  --debug-map FILE     Create an RTSD1 sidecar (both outputs must be new).");
+    clib::puts("       rtslc --verify-debug-map MAP --input SOURCE --artifact IR");
     clib::puts("  -h, --help           Show this help.");
     clib::puts("       rtslc --generate-interface --input SNAPSHOT --source PATH");
     clib::puts("             --target TRIPLE --identity NAME --declarations FILE --payload FILE");

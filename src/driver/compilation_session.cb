@@ -7,6 +7,7 @@ include "../frontend/parser/declaration.cb";
 include "../intermediate/program.cb";
 include "../ir/verify.cb";
 include "../ir/write.cb";
+include "../debug/map.cb";
 include "../ir/module.cb";
 include "../core/diagnostic.cb";
 include <clib>;
@@ -20,6 +21,7 @@ import "../intermediate/context.cb";
 import "../intermediate/program.cb";
 import "../ir/verify.cb";
 import "../ir/write.cb";
+import "../debug/map.cb";
 import "../ir/module.cb";
 import "../core/diagnostic.cb";
 import <clib>;
@@ -69,7 +71,17 @@ fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> 
 
 export fn compile(command_line& options) -> i32 {
     source_file source;
-    if (!read_source(@source, options.input)) {
+    if (options.debug_map != nullptr) {
+        source_read_status status = read_source_bounded(@source, options.input, 16 * 1024 * 1024);
+        if (status == source_read_status::size_limit) {
+            clib::puts("debug source size limit exceeded");
+            return 1;
+        }
+        if (status != source_read_status::success) {
+            clib::puts("cannot read debug source");
+            return 1;
+        }
+    } else if (!read_source(@source, options.input)) {
         clib::puts("cannot read input");
         return 1;
     }
@@ -89,6 +101,7 @@ export fn compile(command_line& options) -> i32 {
     }
 
     lowering_context lowering(source, syntax.tree, syntax.natives);
+    lowering.debug_enabled = options.debug_map != nullptr;
     if (!lower_program(@lowering, @source)) {
         print_diagnostics(lowering.diagnostics, logical_path);
         return 1;
@@ -99,6 +112,9 @@ export fn compile(command_line& options) -> i32 {
     }
 
     if (options.identity != nullptr) return emit_interface(options, source, lowering.ir);
+    if (options.debug_map != nullptr) {
+        return emit_debug_map(lowering, options.output, options.debug_map, options.verify_debug_map);
+    }
     mut void* output = clib::fopen(options.output, "wb");
     if (output == nullptr) {
         clib::puts("cannot open output");

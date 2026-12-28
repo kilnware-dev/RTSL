@@ -62,6 +62,13 @@ export class lowering_context {
     i32 current_function;
     i32 current_node;
     usize expression_depth;
+    // Opt-in source provenance. Node zero denotes compiler-synthetic work;
+    // these tables are not part of ordinary serialized shader IR.
+    bool debug_enabled;
+    i32 debug_node;
+    typed_pool<i32> debug_functions;
+    typed_pool<i32> debug_instructions;
+    typed_pool<i32> debug_locals;
 
     fn lowering_context(source_file& source, syntax_tree& syntax, native_types& natives)
         : this.source = source, this.syntax = syntax, this.natives = natives,
@@ -81,6 +88,16 @@ export fn append_instruction(mut lowering_context& context, opcode operation,
         return -1;
     }
     i32 id = @context.ir.instructions.append();
+    if (context.debug_enabled && context.debug_instructions.size() < 1000000) {
+        i32 anchor = context.debug_node;
+        // These are lowering mechanics rather than direct source operations.
+        if (operation == opcode::load || operation == opcode::local_address ||
+            operation == opcode::branch || operation == opcode::branch_false || operation == opcode::zero) {
+            anchor = 0;
+        }
+        i32 mapped = @context.debug_instructions.append();
+        context.debug_instructions[mapped] = anchor;
+    }
     mut ir_instruction& instruction = context.ir.instructions[id];
     instruction.operation = operation;
     instruction.type = type;
