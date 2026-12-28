@@ -1,0 +1,34 @@
+RTSL native helper-call milestone, unbuilt WIP
+=============================================
+
+Parent exact verified CFG checkpoint: 3e19ff07848e691262463f5cf815575b3c7eae46.
+This isolated recovery-safe checkpoint contains initial approved v2 native
+plan producer and private IRBuilder validator/codegen only. No build or
+runtime test has yet run on the new code. Old v1 bridge tests and rejected
+voxel-helper assumptions still require adaptation; do not treat this WIP
+as verified or a production renderer change.
+
+The reviewed v2 transient private plan preserves canonical IDs and contains
+the exact syntactic transitive helper closure of one selected stage, sorted
+by canonical function ID. Function rows now include explicit private stage
+code and packed local/PC counts. Canonical parsing remains separate. Native
+validation independently checks type/argument ownership, previous textual
+operand roles, helper-only earlier targets, canonical local/PC ranges,
+closure, depth <=16 and sum-of-disjoint-frame arena <=16384 words before
+LLVM code generation. Each frame has value/local, readiness and return
+regions. One bounded arena is owned by the entry wrapper, with static
+constant offsets and no recursion; direct internal functions share original
+budget, remaining fuel, uniform presence and failure report. All checked
+arguments are copied by value before child entry, child nonparameter/local
+value/ready/result storage resets each invocation, and success copies the
+child result back to caller slot. Failure propagates its original report
+and no output is committed. Resolver-disabled inactive platform stays
+unchanged; audit restricts internal calls to validated helper targets.
+
+Next: shared Linux LLVM22/Crucible (coordinated rebuild, not duplicated),
+adapt private malformed v2 and frame/fuel tests, all actual Rutile voxel
+stages including 14->15 vertex words with separate 16-word mat4, terrain
+mask boundary and nested/repeated helper differential, exact failure PC
+and step counts at child entry/return, prior 808-word parity and full
+regressions. Checked integer arithmetic and typed integer boundary not
+approved here, untouched. No main/production renderer edits.

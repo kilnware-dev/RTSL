@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace rtsl_native {
@@ -12,6 +13,8 @@ namespace {
 constexpr uint32_t none = UINT32_MAX;
 constexpr uint32_t word_limit = 4096;
 constexpr uint32_t boundary_limit = 64;
+constexpr uint32_t arena_limit = 16384;
+constexpr uint32_t depth_limit = 16;
 enum Type : uint32_t {
     t_void = 100, t_bool = 101, t_i32 = 102, t_u32 = 103, t_f32 = 104,
     t_vector = 105, t_matrix = 106, t_record = 107
@@ -21,7 +24,7 @@ enum Op : uint32_t {
     load = 206, store = 207, extract = 208, construct = 209, negate = 211, logical_not = 212,
     add = 213, subtract = 214, multiply = 215, divide = 216, equal = 217, not_equal = 218,
     less = 219, less_equal = 220, greater = 221, greater_equal = 222, branch = 223,
-    branch_false = 224, ret = 225, dot = 227, maximum = 228
+    branch_false = 224, ret = 225, call = 226, dot = 227, maximum = 228
 };
 struct TypeRow {
     uint32_t kind, width, element, first, fields;
@@ -37,13 +40,31 @@ struct Slot {
 struct Inst {
     uint32_t op, type, a, b, c, d, literal_word;
 };
+struct Frame {
+    std::vector<Slot> locals, slots;
+    std::vector<Inst> instructions;
+    std::vector<size_t> calls;
+    uint32_t function{}, stage{}, first_local{}, parameters{}, first_pc{}, result{};
+    uint32_t storage{}, parameter_words{}, base{}, ready_base{}, result_base{}, depth{};
+    bool earlier(uint32_t id, size_t pc, bool address) const {
+        return id >= first_pc && id - first_pc < pc &&
+            slots[id - first_pc].value && slots[id - first_pc].address == address;
+    }
+    const Slot& at(uint32_t id) const { return slots[id - first_pc]; }
+    bool target(uint32_t id) const { return id >= first_pc && id - first_pc < instructions.size(); }
+};
 struct Plan {
     std::vector<TypeRow> types;
     std::vector<uint32_t> fields;
-    std::vector<Slot> locals, slots;
-    std::vector<Inst> instructions;
-    uint32_t function{}, first_local{}, first_pc{}, result{}, uniform_type{none}, storage{};
+    std::vector<Frame> frames;
+    uint32_t entry{}, uniform_type{none}, arena_words{};
     Layout layout{};
+    size_t find(uint32_t id) const {
+        auto it = std::lower_bound(frames.begin(), frames.end(), id,
+            [](const Frame& frame, uint32_t target) { return frame.function < target; });
+        if (it == frames.end() || it->function != id) { return frames.size(); }
+        return size_t(it - frames.begin());
+    }
 
     bool type_id(uint32_t type) const { return type < types.size(); }
     bool supported(uint32_t type) const { return type_id(type) && types[type].supported; }
@@ -54,10 +75,10 @@ struct Plan {
         return type_id(type) && (types[type].kind == t_f32 ||
             (types[type].kind == t_vector && types[types[type].element].kind == t_f32));
     }
-    bool reserve(uint32_t type, Slot& slot) {
-        if (!supported(type) || types[type].words == 0 || types[type].words > word_limit - storage) { return false; }
-        slot = {type, storage, types[type].words, false, true};
-        storage += slot.words;
+    bool reserve(Frame& f, uint32_t type, Slot& slot) {
+        if (!supported(type) || types[type].words == 0 || types[type].words > word_limit - f.storage) { return false; }
+        slot = {type, f.storage, types[type].words, false, true};
+        f.storage += slot.words;
         return true;
     }
     bool within(uint32_t first, uint32_t count, size_t total) const {
@@ -76,22 +97,15 @@ struct Plan {
         for (uint32_t i = 0; i < member_index; ++i) { offset += types[fields[base.first + i]].words; }
         return true;
     }
-    bool earlier(uint32_t id, size_t pc, bool address) const {
-        return id >= first_pc && id - first_pc < pc &&
-            slots[id - first_pc].value && slots[id - first_pc].address == address;
-    }
-    const Slot& at(uint32_t id) const { return slots[id - first_pc]; }
-    bool target(uint32_t id) const { return id >= first_pc && id - first_pc < instructions.size(); }
-
     // Reject malformed counts and exact total sizes before allocating any table.
     bool read(const uint32_t* words, size_t count) {
-        if (!words || count < 10 || count > 262144 || words[0] != 1 || words[1] != count ||
+        if (!words || count < 10 || count > 262144 || words[0] != 2 || words[1] != count ||
             words[2] >= 1024 || words[3] < 5 || words[3] > 1024 || words[4] > 4096 ||
-            words[5] != 1 || words[6] == 0 || words[6] > 1024 || words[7] > 1 ||
-            words[8] == 0 || words[8] > 1024 || words[9] != 0) { return false; }
-        const size_t total = 10 + size_t(words[3]) * 5 + words[4] + 7 + words[6] + words[7] + size_t(words[8]) * 7;
+            words[5] == 0 || words[5] > 64 || words[6] == 0 || words[6] > 4096 || words[7] > 1 ||
+            words[8] == 0 || words[8] > 4096 || words[9] != 0) { return false; }
+        const size_t total = 10 + size_t(words[3]) * 5 + words[4] + size_t(words[5]) * 8 + words[6] + words[7] + size_t(words[8]) * 7;
         if (total != count) { return false; }
-        function = words[2];
+        entry = words[2];
         size_t cursor = 10;
         types.resize(words[3]);
         fields.resize(words[4]);
@@ -133,36 +147,96 @@ struct Plan {
                 t.float_boundary &= field.float_boundary;
             }
         }
-        if (words[cursor] != function || words[cursor + 2] != 1 || words[cursor + 3] != words[6] ||
-            words[cursor + 5] != words[8]) { return false; }
-        first_local = words[cursor + 1];
-        first_pc = words[cursor + 4];
-        result = words[cursor + 6];
-        cursor += 7;
-        // Canonical source identities must not wrap or exceed signed PC/ID.
-        if (first_local > INT32_MAX - words[6] || first_pc > INT32_MAX - words[8] ||
-            !supported(result) || !types[result].float_boundary || types[result].words == 0) { return false; }
-        locals.resize(words[6]);
-        for (auto& slot : locals) {
-            if (!reserve(words[cursor++], slot)) { return false; }
+        frames.resize(words[5]);
+        uint32_t local_total = 0, instruction_total = 0;
+        uint32_t previous_id = 0, previous_local_end = 0, previous_pc_end = 0;
+        for (size_t index = 0; index < frames.size(); ++index) {
+            auto& f = frames[index];
+            f.function = words[cursor++];
+            f.stage = words[cursor++];
+            f.first_local = words[cursor++];
+            f.parameters = words[cursor++];
+            uint32_t local_count = words[cursor++];
+            f.first_pc = words[cursor++];
+            uint32_t instruction_count = words[cursor++];
+            f.result = words[cursor++];
+            bool selected = index + 1 == frames.size();
+            if ((index != 0 && f.function <= previous_id) || f.function >= 1024 ||
+                (selected ? (f.function != entry || (f.stage != 301 && f.stage != 302) || f.parameters != 1)
+                          : (f.stage != 300 || f.parameters > 3)) ||
+                local_count < f.parameters || local_count > 1024 || local_count > words[6] - local_total ||
+                instruction_count == 0 || instruction_count > 1024 || instruction_count > words[8] - instruction_total ||
+                f.first_local < previous_local_end || f.first_pc < previous_pc_end ||
+                f.first_local > INT32_MAX - local_count || f.first_pc > INT32_MAX - instruction_count ||
+                !supported(f.result) || types[f.result].words == 0) { return false; }
+            previous_id = f.function;
+            previous_local_end = f.first_local + local_count;
+            previous_pc_end = f.first_pc + instruction_count;
+            local_total += local_count;
+            instruction_total += instruction_count;
+            f.locals.resize(local_count);
+            f.instructions.resize(instruction_count);
+            f.slots.resize(instruction_count);
         }
-        if (types[locals.front().type].kind != t_record || !types[locals.front().type].float_boundary) { return false; }
-        layout.inputs = locals.front().words;
-        layout.outputs = types[result].words;
+        if (local_total != words[6] || instruction_total != words[8]) { return false; }
+        for (auto& f : frames) {
+            for (size_t index = 0; index < f.locals.size(); ++index) {
+                if (!reserve(f, words[cursor++], f.locals[index])) { return false; }
+                if (index < f.parameters) { f.parameter_words += f.locals[index].words; }
+            }
+        }
+        const auto& stage = frames.back();
+        if (types[stage.locals.front().type].kind != t_record || !types[stage.locals.front().type].float_boundary ||
+            !types[stage.result].float_boundary) { return false; }
+        if ((stage.stage == 301 && types[stage.result].kind != t_record) ||
+            (stage.stage == 302 && (types[stage.result].kind != t_vector || types[stage.result].width != 4))) { return false; }
+        layout.inputs = stage.locals.front().words;
+        layout.outputs = types[stage.result].words;
         if (words[7] != 0) {
             uniform_type = words[cursor++];
             if (!type_id(uniform_type) || types[uniform_type].kind != t_matrix) { return false; }
             layout.uniforms = 16;
         }
-        instructions.resize(words[8]);
-        slots.resize(words[8]);
-        for (auto& i : instructions) {
-            i = {words[cursor], words[cursor + 1], words[cursor + 2], words[cursor + 3],
-                words[cursor + 4], words[cursor + 5], words[cursor + 6]};
-            cursor += 7;
+        for (auto& f : frames) {
+            for (auto& i : f.instructions) {
+                i = {words[cursor], words[cursor + 1], words[cursor + 2], words[cursor + 3],
+                    words[cursor + 4], words[cursor + 5], words[cursor + 6]};
+                cursor += 7;
+            }
         }
-        if (instructions.back().op != ret) { return false; }
         bool uniform_read = false;
+        for (auto& f : frames) {
+            if (!validate(f, uniform_read)) { return false; }
+            uint32_t size = f.storage + static_cast<uint32_t>(f.instructions.size()) + types[f.result].words;
+            if (size > arena_limit - arena_words) { return false; }
+            f.base = arena_words;
+            f.ready_base = f.base + f.storage;
+            f.result_base = f.ready_base + static_cast<uint32_t>(f.instructions.size());
+            arena_words += size;
+            f.depth = 1;
+            for (auto child : f.calls) { f.depth = std::max(f.depth, frames[child].depth + 1); }
+            if (f.depth > depth_limit) { return false; }
+        }
+        // Every included helper must belong to the exact syntactic closure.
+        std::vector<bool> reached(frames.size());
+        reached.back() = true;
+        for (size_t i = frames.size(); i-- > 0;) {
+            if (!reached[i]) { return false; }
+            for (auto child : frames[i].calls) { reached[child] = true; }
+        }
+        return uniform_read == (layout.uniforms != 0);
+    }
+
+    bool validate(Frame& f, bool& uniform_read) {
+        auto& instructions = f.instructions;
+        auto& slots = f.slots;
+        auto& locals = f.locals;
+        uint32_t first_local = f.first_local;
+        uint32_t result = f.result;
+        auto earlier = [&](uint32_t id, size_t pc, bool address) { return f.earlier(id, pc, address); };
+        auto at = [&](uint32_t id) -> const Slot& { return f.at(id); };
+        auto target = [&](uint32_t id) { return f.target(id); };
+        if (instructions.back().op != ret) { return false; }
         for (size_t pc = 0; pc < instructions.size(); ++pc) {
             const auto& i = instructions[pc];
             auto& out = slots[pc];
@@ -202,8 +276,23 @@ struct Plan {
                     continue;
                 default: break;
             }
-            if (!reserve(i.type, out)) { return false; }
+            if (!reserve(f, i.type, out)) { return false; }
             switch (i.op) {
+                case call: {
+                    size_t child = find(i.a);
+                    if (child >= frames.size() || i.a >= f.function || frames[child].stage != 300 ||
+                        frames[child].result != i.type) { return false; }
+                    const auto& target_frame = frames[child];
+                    std::array<uint32_t, 3> arguments{i.b, i.c, i.d};
+                    for (size_t index = 0; index < arguments.size(); ++index) {
+                        if (index < target_frame.parameters) {
+                            if (!earlier(arguments[index], pc, false) ||
+                                at(arguments[index]).type != target_frame.locals[index].type) { return false; }
+                        } else if (arguments[index] != none) { return false; }
+                    }
+                    f.calls.push_back(child);
+                    break;
+                }
                 case literal:
                     if (!no_args() || !((t.kind == t_bool && i.literal_word <= 1) ||
                         (t.kind == t_f32 && (i.literal_word & 0x7f800000) != 0x7f800000))) { return false; }
@@ -267,7 +356,7 @@ struct Plan {
                 default: return false;
             }
         }
-        return uniform_read == (layout.uniforms != 0);
+        return true;
     }
 };
 
@@ -275,11 +364,12 @@ struct Plan {
 // pointers, dynamic GEPs, host symbols or arbitrary LLVM IR are accepted.
 class Generator {
     const Plan& p;
+    const Frame& f;
+    const std::vector<llvm::Function*>& functions;
     llvm::LLVMContext& c;
     llvm::IRBuilder<> b;
-    llvm::Module& module;
     llvm::Function* fn{};
-    llvm::Value *input{}, *output{}, *uniform{}, *present{}, *budget{}, *report{}, *fuel{}, *memory{}, *ready{};
+    llvm::Value *arena{}, *uniform{}, *present{}, *budget{}, *report{}, *fuel{}, *memory{}, *ready{};
     std::vector<llvm::BasicBlock*> pcs;
     llvm::ConstantInt* word(uint32_t v) { return b.getInt32(v); }
     llvm::Value* address(llvm::Value* base, uint32_t offset) { return b.CreateGEP(b.getInt32Ty(), base, word(offset)); }
@@ -293,9 +383,11 @@ class Generator {
         for (uint32_t j = 0; j < count; ++j) { put(to, dest + j, get(from, source + j)); }
     }
     void finish(Status status, uint32_t pc) {
-        put(report, 0, word(p.function));
-        put(report, 1, word(p.first_pc + pc));
-        put(report, 2, b.CreateSub(budget, b.CreateLoad(b.getInt32Ty(), fuel)));
+        if (status != Status::success || f.stage != 300) {
+            put(report, 0, word(f.function));
+            put(report, 1, word(f.first_pc + pc));
+            put(report, 2, b.CreateSub(budget, b.CreateLoad(b.getInt32Ty(), fuel)));
+        }
         b.CreateRet(word(static_cast<uint32_t>(status)));
     }
     // A guard creates a unique failure path. Only its success block continues.
@@ -308,7 +400,7 @@ class Generator {
         b.SetInsertPoint(pass);
     }
     void require(uint32_t id, uint32_t pc) {
-        guard(b.CreateICmpNE(get(ready, id - p.first_pc), word(0)), Status::unavailable_value, pc);
+        guard(b.CreateICmpNE(get(ready, id - f.first_pc), word(0)), Status::unavailable_value, pc);
     }
     llvm::Value* compare(uint32_t op, const Slot& a, const Slot& d) {
         if (p.types[a.type].kind == t_bool) {
@@ -341,10 +433,10 @@ class Generator {
         auto* remaining = b.CreateLoad(b.getInt32Ty(), fuel);
         guard(b.CreateICmpNE(remaining, word(0)), Status::budget_exhausted, pc);
         b.CreateStore(b.CreateSub(remaining, word(1)), fuel);
-        const auto& i = p.instructions[pc];
-        const auto& out = p.slots[pc];
-        auto a = [&]() -> const Slot& { require(i.a, pc); return p.at(i.a); };
-        auto d = [&]() -> const Slot& { require(i.b, pc); return p.at(i.b); };
+        const auto& i = f.instructions[pc];
+        const auto& out = f.slots[pc];
+        auto a = [&]() -> const Slot& { require(i.a, pc); return f.at(i.a); };
+        auto d = [&]() -> const Slot& { require(i.b, pc); return f.at(i.b); };
         switch (i.op) {
             case literal: bits(out.offset, word(i.literal_word)); break;
             case zero:
@@ -379,7 +471,7 @@ class Generator {
                 for (auto id : {i.a, i.b, i.c, i.d}) {
                     if (id == none) { break; }
                     require(id, pc);
-                    const auto& source = p.at(id);
+                    const auto& source = f.at(id);
                     if (filled == 0 && source.words == 1 && i.b == none) {
                         for (uint32_t j = 0; j < out.words; ++j) { bits(out.offset + j, bits(source.offset)); }
                     } else {
@@ -410,15 +502,37 @@ class Generator {
                 f32(out.offset, sum);
                 break;
             }
-            case branch: b.CreateBr(pcs[i.a - p.first_pc]); return;
+            case call: {
+                size_t child = p.find(i.a);
+                const auto& callee = p.frames[child];
+                std::array<uint32_t, 3> arguments{i.b, i.c, i.d};
+                // Validate every argument before touching any child's storage.
+                for (uint32_t j = 0; j < callee.parameters; ++j) { require(arguments[j], pc); }
+                for (uint32_t j = 0; j < callee.parameters; ++j) {
+                    const auto& source = f.at(arguments[j]);
+                    const auto& dest = callee.locals[j];
+                    copy(memory, source.offset, arena, callee.base + dest.offset, source.words);
+                }
+                auto* status = b.CreateCall(functions[child], {arena, uniform, present, budget, fuel, report});
+                auto* pass = llvm::BasicBlock::Create(c, "call_ok", fn);
+                auto* fail = llvm::BasicBlock::Create(c, "call_fail", fn);
+                b.CreateCondBr(b.CreateICmpEQ(status, word(0)), pass, fail);
+                b.SetInsertPoint(fail);
+                // The child already reported its original canonical failure.
+                b.CreateRet(status);
+                b.SetInsertPoint(pass);
+                copy(arena, callee.result_base, memory, out.offset, out.words);
+                break;
+            }
+            case branch: b.CreateBr(pcs[i.a - f.first_pc]); return;
             case branch_false: {
                 const auto& cond = a();
-                b.CreateCondBr(b.CreateICmpNE(bits(cond.offset), word(0)), pcs[pc + 1], pcs[i.b - p.first_pc]);
+                b.CreateCondBr(b.CreateICmpNE(bits(cond.offset), word(0)), pcs[pc + 1], pcs[i.b - f.first_pc]);
                 return;
             }
             case ret: {
                 const auto& result = a();
-                copy(memory, result.offset, output, 0, result.words);
+                copy(memory, result.offset, arena, f.result_base, result.words);
                 finish(Status::success, pc);
                 return;
             }
@@ -455,29 +569,100 @@ class Generator {
     }
 
 public:
-    Generator(const Plan& plan, llvm::LLVMContext& context, llvm::Module& m) : p(plan), c(context), b(context), module(m) {}
+    Generator(const Plan& plan, const Frame& frame, llvm::LLVMContext& context,
+        const std::vector<llvm::Function*>& all, llvm::Function* target)
+        : p(plan), f(frame), functions(all), c(context), b(context), fn(target) {}
     void generate() {
-        auto* ptr = llvm::PointerType::get(c, 0);
-        auto* i32 = b.getInt32Ty();
-        auto* signature = llvm::FunctionType::get(i32, {ptr, ptr, ptr, i32, i32, ptr}, false);
-        fn = llvm::Function::Create(signature, llvm::Function::ExternalLinkage, "rtsl_entry", module);
-        input = fn->getArg(0); output = fn->getArg(1); uniform = fn->getArg(2);
-        present = fn->getArg(3); budget = fn->getArg(4); report = fn->getArg(5);
+        arena = fn->getArg(0); uniform = fn->getArg(1); present = fn->getArg(2);
+        budget = fn->getArg(3); fuel = fn->getArg(4); report = fn->getArg(5);
         auto* entry = llvm::BasicBlock::Create(c, "entry", fn);
-        for (size_t j = 0; j < p.instructions.size(); ++j) { pcs.push_back(llvm::BasicBlock::Create(c, "pc", fn)); }
+        for (size_t j = 0; j < f.instructions.size(); ++j) { pcs.push_back(llvm::BasicBlock::Create(c, "pc", fn)); }
         b.SetInsertPoint(entry);
-        memory = b.CreateAlloca(i32, word(p.storage));
-        ready = b.CreateAlloca(i32, word(static_cast<uint32_t>(p.instructions.size())));
-        fuel = b.CreateAlloca(i32);
-        b.CreateStore(budget, fuel);
-        // Emit fixed scalar stores, not external memset/memcpy calls.
-        for (uint32_t j = 0; j < p.storage; ++j) { bits(j, word(0)); }
-        for (uint32_t j = 0; j < p.instructions.size(); ++j) { put(ready, j, word(0)); }
-        copy(input, 0, memory, p.locals.front().offset, p.layout.inputs);
+        memory = address(arena, f.base);
+        ready = address(arena, f.ready_base);
+        // Caller has copied checked parameters. Reset all remaining locals,
+        // instruction values, readiness and return slot for every invocation.
+        for (uint32_t j = f.parameter_words; j < f.storage; ++j) { bits(j, word(0)); }
+        for (uint32_t j = 0; j < f.instructions.size(); ++j) { put(ready, j, word(0)); }
+        for (uint32_t j = 0; j < p.types[f.result].words; ++j) { put(arena, f.result_base + j, word(0)); }
         b.CreateBr(pcs.front());
         for (uint32_t j = 0; j < pcs.size(); ++j) { instruction(j); }
     }
 };
+
+// One disjoint fixed arena per invocation. Strict earlier-ID calls guarantee
+// that the same function cannot be live twice along a call path.
+llvm::Function* generate_entry(const Plan& p, llvm::LLVMContext& c, llvm::Module& module,
+    llvm::Function* stage) {
+    llvm::IRBuilder<> b(c);
+    auto* ptr = llvm::PointerType::get(c, 0);
+    auto* i32 = b.getInt32Ty();
+    auto* signature = llvm::FunctionType::get(i32, {ptr, ptr, ptr, i32, i32, ptr}, false);
+    auto* fn = llvm::Function::Create(signature, llvm::Function::ExternalLinkage, "rtsl_entry", module);
+    auto* entry = llvm::BasicBlock::Create(c, "entry", fn);
+    auto* success = llvm::BasicBlock::Create(c, "success", fn);
+    auto* failure = llvm::BasicBlock::Create(c, "failure", fn);
+    b.SetInsertPoint(entry);
+    auto* arena = b.CreateAlloca(i32, b.getInt32(p.arena_words));
+    auto* fuel = b.CreateAlloca(i32);
+    b.CreateStore(fn->getArg(4), fuel);
+    const auto& frame = p.frames.back();
+    auto copy = [&](llvm::Value* from, uint32_t first, llvm::Value* to, uint32_t dest, uint32_t count) {
+        for (uint32_t j = 0; j < count; ++j) {
+            auto* in = b.CreateGEP(i32, from, b.getInt32(first + j));
+            auto* out = b.CreateGEP(i32, to, b.getInt32(dest + j));
+            b.CreateStore(b.CreateLoad(i32, in), out);
+        }
+    };
+    copy(fn->getArg(0), 0, arena, frame.base, p.layout.inputs);
+    auto* status = b.CreateCall(stage, {arena, fn->getArg(2), fn->getArg(3), fn->getArg(4), fuel, fn->getArg(5)});
+    b.CreateCondBr(b.CreateICmpEQ(status, b.getInt32(0)), success, failure);
+    b.SetInsertPoint(failure);
+    b.CreateRet(status);
+    b.SetInsertPoint(success);
+    copy(arena, frame.result_base, fn->getArg(1), 0, p.layout.outputs);
+    b.CreateRet(b.getInt32(0));
+    return fn;
+}
+
+// Only the wrapper and predeclared reachable bodies, all direct calls to
+// validated internal targets and no ambient runtime declarations/globals.
+bool audit(const Plan& p, const llvm::Module& module,
+    const std::vector<llvm::Function*>& functions, const llvm::Function* entry) {
+    if (module.size() != functions.size() + 1 || !module.global_empty() || !module.alias_empty() ||
+        !module.ifunc_empty() || !module.getModuleInlineAsm().empty()) { return false; }
+    for (size_t index = 0; index < functions.size(); ++index) {
+        const auto* fn = functions[index];
+        if (fn->isDeclaration() || !fn->hasInternalLinkage()) { return false; }
+        size_t count = 0;
+        for (const auto& block : *fn) {
+            for (const auto& instruction : block) {
+                if (const auto* call_site = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+                    const auto* target = call_site->getCalledFunction();
+                    bool matched = false;
+                    for (size_t child : p.frames[index].calls) {
+                        if (functions[child] == target && child < index) { matched = true; break; }
+                    }
+                    if (!matched) { return false; }
+                    ++count;
+                }
+            }
+        }
+        if (count != p.frames[index].calls.size()) { return false; }
+    }
+    if (entry->isDeclaration() || !entry->hasExternalLinkage()) { return false; }
+    size_t entry_calls = 0;
+    for (const auto& block : *entry) {
+        for (const auto& instruction : block) {
+            if (const auto* call_site = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+                if (call_site->getCalledFunction() != functions.back()) { return false; }
+                ++entry_calls;
+            }
+        }
+    }
+    return entry_calls == 1;
+}
+
 }
 
 std::unique_ptr<llvm::Module> build_plan(const uint32_t* words, size_t count,
@@ -485,11 +670,25 @@ std::unique_ptr<llvm::Module> build_plan(const uint32_t* words, size_t count,
     status = Status::invalid_argument;
     Plan plan;
     if (!plan.read(words, count)) { return {}; }
-    auto module = std::make_unique<llvm::Module>("rtsl-native-plan-v1", context);
-    Generator generator(plan, context, *module);
-    generator.generate();
-    if (module->size() != 1 || !module->global_empty() ||
-        module->begin()->isDeclaration() || llvm::verifyModule(*module, &llvm::errs())) { status = Status::compilation_failure; return {}; }
+    auto module = std::make_unique<llvm::Module>("rtsl-native-plan-v2", context);
+    llvm::IRBuilder<> b(context);
+    auto* ptr = llvm::PointerType::get(context, 0);
+    auto* i32 = b.getInt32Ty();
+    auto* signature = llvm::FunctionType::get(i32, {ptr, ptr, i32, i32, ptr, ptr}, false);
+    std::vector<llvm::Function*> functions;
+    for (const auto& f : plan.frames) {
+        functions.push_back(llvm::Function::Create(signature, llvm::Function::InternalLinkage,
+            "rtsl_f_" + std::to_string(f.function), *module));
+    }
+    for (size_t index = 0; index < plan.frames.size(); ++index) {
+        Generator generator(plan, plan.frames[index], context, functions, functions[index]);
+        generator.generate();
+    }
+    auto* entry = generate_entry(plan, context, *module, functions.back());
+    if (!audit(plan, *module, functions, entry) || llvm::verifyModule(*module, &llvm::errs())) {
+        status = Status::compilation_failure;
+        return {};
+    }
     layout = plan.layout;
     status = Status::success;
     return module;

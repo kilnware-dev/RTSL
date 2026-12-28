@@ -6,7 +6,7 @@ import <std::vector>;
 import <rtsl_ir>;
 import "contract.cb";
 
-// Private, in-memory version 1 word plan; not an RTSL artifact format.
+// Private, in-memory version 2 word plan; not an RTSL artifact format.
 // Cross-boundary values are named explicitly, never enum ordinals.
 fn plan_type(type_kind kind) -> u32 {
     switch (kind) {
@@ -48,8 +48,18 @@ fn plan_operation(opcode operation) -> u32 {
         case opcode::branch: return 223;
         case opcode::branch_false: return 224;
         case opcode::ret: return 225;
+        case opcode::call: return 226;
         case opcode::dot: return 227;
         case opcode::maximum: return 228;
+        default: return 0;
+    }
+}
+
+fn plan_stage(shader_stage stage) -> u32 {
+    switch (stage) {
+        case shader_stage::helper: return 300;
+        case shader_stage::vertex: return 301;
+        case shader_stage::fragment: return 302;
         default: return 0;
     }
 }
@@ -58,42 +68,61 @@ export fn make_plan(ir_module& ir,
     i32 selected,
     mut std::vector<u32>& words)
     -> void | native_error {
-    ir_function& function = ir.functions[selected];
-    if (ir.types.size() > 1024 || ir.fields.size() > 4096 ||
-        function.local_count > 1024 || function.instruction_count > 1024) {
+    if (selected < 0 || selected >= 1024 || ir.types.size() > 1024 || ir.fields.size() > 4096) {
         return native_error::unsupported;
     }
+    // Canonical calls are strictly earlier helpers. Scan downward exactly
+    // once to discover the syntactic transitive closure, including branches.
+    bool[1024] reached;
+    reached[selected] = true;
+    i32 function_count = 0;
+    i32 local_count = 0;
+    i32 instruction_count = 0;
     i32 uniform_count = 0;
-    for (i32 index = 0; index < function.instruction_count; ++index) {
-        ir_instruction& instruction = ir.instructions[function.first_instruction + index];
-        if (plan_operation(instruction.operation) == 0) {
+    for (i32 id = selected; id >= 0; --id) {
+        if (!reached[id]) { continue; }
+        ir_function& function = ir.functions[id];
+        if (++function_count > 64 || function.local_count > 1024 || function.instruction_count > 1024 ||
+            function.local_count > 4096 - local_count || function.instruction_count > 4096 - instruction_count) {
             return native_error::unsupported;
         }
-        if (instruction.operation == opcode::uniform_value) {
-            if (ir.uniforms.size() != 1 || instruction.a != 0 ||
-                ir.types[instruction.type].kind != type_kind::matrix) {
-                return native_error::unsupported;
+        local_count += function.local_count;
+        instruction_count += function.instruction_count;
+        for (i32 index = 0; index < function.instruction_count; ++index) {
+            ir_instruction& instruction = ir.instructions[function.first_instruction + index];
+            if (plan_operation(instruction.operation) == 0) { return native_error::unsupported; }
+            if (instruction.operation == opcode::call) {
+                if (instruction.a < 0 || instruction.a >= id || ir.functions[instruction.a].stage != shader_stage::helper) {
+                    return native_error::unsupported;
+                }
+                reached[instruction.a] = true;
             }
-            uniform_count = 1;
+            if (instruction.operation == opcode::uniform_value) {
+                if (ir.uniforms.size() != 1 || instruction.a != 0 ||
+                    ir.types[instruction.type].kind != type_kind::matrix) {
+                    return native_error::unsupported;
+                }
+                uniform_count = 1;
+            }
         }
     }
-    usize count = 10 + (usize)ir.types.size() * 5 + (usize)ir.fields.size() + 7 +
-        (usize)function.local_count + (usize)uniform_count + (usize)function.instruction_count * 7;
+    usize count = 10 + (usize)ir.types.size() * 5 + (usize)ir.fields.size() + (usize)function_count * 8 +
+        (usize)local_count + (usize)uniform_count + (usize)instruction_count * 7;
     @words.resize(count) ?? {
         case void: yield;
         default: return native_error::allocation_failure;
     };
     mut u32* data = @words.data();
-    data[0] = 1;
+    data[0] = 2;
     data[1] = (u32)count;
     data[2] = (u32)selected;
     data[3] = (u32)ir.types.size();
     data[4] = (u32)ir.fields.size();
-    data[5] = 1;
-    data[6] = (u32)function.local_count;
+    data[5] = (u32)function_count;
+    data[6] = (u32)local_count;
     data[7] = (u32)uniform_count;
-    data[8] = (u32)function.instruction_count;
-    data[9] = 0; // reserved, must be zero
+    data[8] = (u32)instruction_count;
+    data[9] = 0;
     usize cursor = 10;
     for (i32 index = 0; index < ir.types.size(); ++index) {
         ir_type& entry = ir.types[index];
@@ -106,38 +135,49 @@ export fn make_plan(ir_module& ir,
     for (i32 index = 0; index < ir.fields.size(); ++index) {
         data[cursor++] = (u32)ir.fields[index].type;
     }
-    data[cursor++] = (u32)selected;
-    data[cursor++] = (u32)function.first_local;
-    data[cursor++] = (u32)function.parameter_count;
-    data[cursor++] = (u32)function.local_count;
-    data[cursor++] = (u32)function.first_instruction;
-    data[cursor++] = (u32)function.instruction_count;
-    data[cursor++] = (u32)function.result;
-    for (i32 index = 0; index < function.local_count; ++index) {
-        data[cursor++] = (u32)ir.locals[function.first_local + index].type;
+    for (i32 id = 0; id <= selected; ++id) {
+        if (!reached[id]) { continue; }
+        ir_function& function = ir.functions[id];
+        data[cursor++] = (u32)id;
+        data[cursor++] = plan_stage(function.stage);
+        data[cursor++] = (u32)function.first_local;
+        data[cursor++] = (u32)function.parameter_count;
+        data[cursor++] = (u32)function.local_count;
+        data[cursor++] = (u32)function.first_instruction;
+        data[cursor++] = (u32)function.instruction_count;
+        data[cursor++] = (u32)function.result;
     }
-    if (uniform_count != 0) {
-        data[cursor++] = (u32)ir.uniforms[0].type;
-    }
-    for (i32 index = 0; index < function.instruction_count; ++index) {
-        ir_instruction& instruction = ir.instructions[function.first_instruction + index];
-        data[cursor++] = plan_operation(instruction.operation);
-        data[cursor++] = (u32)instruction.type;
-        data[cursor++] = (u32)instruction.a;
-        data[cursor++] = (u32)instruction.b;
-        data[cursor++] = (u32)instruction.c;
-        data[cursor++] = (u32)instruction.d;
-        u32 literal = 0;
-        if (instruction.operation == opcode::literal) {
-            type_kind kind = ir.types[instruction.type].kind;
-            if (kind == type_kind::floating) {
-                literal = instruction.floating_bits;
-            } else if (kind == type_kind::boolean) {
-                if (instruction.boolean_value) { literal = 1; }
-            } else {
-                return native_error::unsupported;
-            }
+    for (i32 id = 0; id <= selected; ++id) {
+        if (!reached[id]) { continue; }
+        ir_function& function = ir.functions[id];
+        for (i32 index = 0; index < function.local_count; ++index) {
+            data[cursor++] = (u32)ir.locals[function.first_local + index].type;
         }
-        data[cursor++] = literal;
+    }
+    if (uniform_count != 0) { data[cursor++] = (u32)ir.uniforms[0].type; }
+    for (i32 id = 0; id <= selected; ++id) {
+        if (!reached[id]) { continue; }
+        ir_function& function = ir.functions[id];
+        for (i32 index = 0; index < function.instruction_count; ++index) {
+            ir_instruction& instruction = ir.instructions[function.first_instruction + index];
+            data[cursor++] = plan_operation(instruction.operation);
+            data[cursor++] = (u32)instruction.type;
+            data[cursor++] = (u32)instruction.a;
+            data[cursor++] = (u32)instruction.b;
+            data[cursor++] = (u32)instruction.c;
+            data[cursor++] = (u32)instruction.d;
+            u32 literal = 0;
+            if (instruction.operation == opcode::literal) {
+                type_kind kind = ir.types[instruction.type].kind;
+                if (kind == type_kind::floating) {
+                    literal = instruction.floating_bits;
+                } else if (kind == type_kind::boolean) {
+                    if (instruction.boolean_value) { literal = 1; }
+                } else {
+                    return native_error::unsupported;
+                }
+            }
+            data[cursor++] = literal;
+        }
     }
 }
