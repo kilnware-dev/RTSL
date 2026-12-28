@@ -1,4 +1,7 @@
 RTSL native CFG work in progress, unverified recovery checkpoint
+
+For the subsequent verified v2 helper plan and current test commands, see
+native-helper-wip.txt. The historical commands below predate helper parity.
 ==============================================================
 
 Parent tested branchless proof: 1ddf40bf53f32132568f30bfc0ff53f1caaa8b1e.

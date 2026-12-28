@@ -41,17 +41,30 @@ def inst(op, type_, a=NONE, b=NONE, c=NONE, d=NONE, bits=0):
     return [op, type_, a, b, c, d, bits]
 
 
-def plan(code, uniform=False):
-    data = [1, 0, F, len(types), 1, 1, 1, int(uniform), len(code), 0]
+def closure(frames, uniform=False):
+    # row: canonical id, stage, first local, parameter count, local types,
+    # first instruction, result type, instruction rows
+    data = [2, 0, frames[-1][0], len(types), 1, len(frames),
+            sum(len(f[4]) for f in frames), int(uniform),
+            sum(len(f[7]) for f in frames), 0]
     for row in types:
         data.extend(row)
-    data += [4, F, L, 1, 1, P, len(code), 5, 6]
+    data.append(4)
+    for fid, stage, first_local, params, locals_, first_pc, result, code in frames:
+        data += [fid, stage, first_local, params, len(locals_), first_pc, len(code), result]
+    for f in frames:
+        data.extend(f[4])
     if uniform:
         data.append(7)
-    for row in code:
-        data.extend(row)
+    for f in frames:
+        for row in f[7]:
+            data.extend(row)
     data[1] = len(data)
     return data
+
+
+def plan(code, uniform=False):
+    return closure([(F, 302, L, 1, [6], P, 5, code)], uniform)
 
 
 def create(data):
@@ -197,9 +210,9 @@ def changed(data, index, value):
     return out
 
 
-instruction_start = 10 + len(types) * 5 + 1 + 7 + 1
+instruction_start = 10 + len(types) * 5 + 1 + 8 + 1
 bad = [
-    [], valid[:-1], valid + [0], changed(valid, 0, 2),
+    [], valid[:-1], valid + [0], changed(valid, 0, 1),
     changed(valid, 3, 0xffffffff), changed(valid, 4, 0xffffffff),
     changed(valid, 5, 2), changed(valid, 6, 0xffffffff),
     changed(valid, 8, 0xffffffff), changed(valid, 9, 1),
@@ -217,9 +230,125 @@ bad = [
     plan(basic[:3] + [inst(205, 7, 0), inst(207, 0, P + 3, P + 3),
                       inst(209, 5, P + 2), inst(225, 0, P + 5)], True), # uniform as write address
     plan(basic, True), # unused extra uniform row
-    plan(basic[:3] + [inst(226, 4, 0), inst(209, 5, P + 3), inst(225, 0, P + 4)]), # call unsupported
+    plan(basic[:3] + [inst(226, 4, 0), inst(209, 5, P + 3), inst(225, 0, P + 4)]), # missing helper target
 ]
 for candidate in bad:
     handle, status, _ = create(candidate)
     assert not handle and status == 1, (status, candidate)
 print("RTSL private structured plan validation, predicate, fuel, readiness and uniform tests passed")
+
+# Direct helper call (canonical IDs have gaps). Shared fuel is charged at
+# caller call, child first PC, child ret, and resumed caller PC exactly.
+H = 2
+HP = 10
+helper = (H, 300, 0, 1, [4], HP, 4, [
+    inst(203, 4, 0),
+    inst(206, 4, HP),
+    inst(225, 0, HP + 1),
+])
+caller_code = basic[:3] + [inst(226, 4, H, P + 2), inst(209, 5, P + 3), inst(225, 0, P + 4)]
+caller = (F, 302, L, 1, [6], P, 5, caller_code)
+handle, status, layout = create(closure([helper, caller]))
+assert handle and status == 0 and layout == [1, 4, 0], (status, layout)
+try:
+    expected = [(F, P), (F, P + 1), (F, P + 2), (F, P + 3),
+                (H, HP), (H, HP + 1), (H, HP + 2), (F, P + 4), (F, P + 5)]
+    for budget, (fid, pc) in enumerate(expected):
+        assert run(handle, 0x3f800000, budget) == (4, [0x55aa55aa] * 4, [fid, pc, budget])
+    assert run(handle, 0x80000000, 9) == (0, [0x80000000] * 4, [F, P + 5, 9])
+finally:
+    destroy(handle)
+
+# Second invocation of the same helper must reset readiness, not return
+# a stale slot from its first call that executed the skipped producer.
+conditional_child = (H, 300, 0, 1, [4], HP, 4, [
+    inst(203, 4, 0), inst(206, 4, HP), inst(201, 4, bits=0),
+    inst(221, 1, HP + 1, HP + 2), inst(224, 0, HP + 3, HP + 6),
+    inst(201, 4, bits=0x3f800000), inst(225, 0, HP + 5),
+])
+repeat_code = basic[:3] + [
+    inst(226, 4, H, P + 2), inst(201, 4, bits=0xbf800000),
+    inst(226, 4, H, P + 4), inst(209, 5, P + 5), inst(225, 0, P + 6),
+]
+repeat_caller = (F, 302, L, 1, [6], P, 5, repeat_code)
+handle, status, _ = create(closure([conditional_child, repeat_caller]))
+assert handle and status == 0
+try:
+    assert run(handle, 0x3f800000, 64) == (5, [0x55aa55aa] * 4, [H, HP + 6, 19])
+finally:
+    destroy(handle)
+
+# A helper can access the same optional binding; report child, not caller.
+uniform_child = (H, 300, 0, 0, [], HP, 4, [
+    inst(205, 7, 0), inst(201, 4, bits=0x3f800000), inst(225, 0, HP + 1),
+])
+uniform_caller = (F, 302, L, 1, [6], P, 5, [
+    inst(226, 4, H), inst(209, 5, P), inst(225, 0, P + 1),
+])
+handle, status, layout = create(closure([uniform_child, uniform_caller], True))
+assert handle and status == 0 and layout == [1, 4, 16]
+try:
+    assert run(handle, 0, 1) == (4, [0x55aa55aa] * 4, [H, HP, 1])
+    assert run(handle, 0, 64) == (6, [0x55aa55aa] * 4, [H, HP, 2])
+    assert run(handle, 0, 6, [0] * 16) == (0, [0x3f800000] * 4, [F, P + 2, 6])
+finally:
+    destroy(handle)
+
+
+def replace_code(frame, code):
+    return (*frame[:7], code)
+
+
+def chain(n, locals_per_helper=0):
+    frames = []
+    for fid in range(n - 1):
+        pc = fid * 4
+        code = [inst(201, 4, bits=0x3f800000)] if fid == 0 else [inst(226, 4, fid - 1)]
+        code.append(inst(225, 0, pc))
+        frames.append((fid, 300, fid * locals_per_helper, 0,
+                       [7] * locals_per_helper, pc, 4, code))
+    pc = (n - 1) * 4
+    frames.append((n - 1, 302, (n - 1) * locals_per_helper, 1, [6], pc, 5, [
+        inst(226, 4, n - 2), inst(209, 5, pc), inst(225, 0, pc + 1),
+    ]))
+    return frames
+
+
+# Max direct depth is accepted, exact shared fuel includes every call/ret.
+handle, status, _ = create(closure(chain(16)))
+assert handle and status == 0
+try:
+    assert run(handle, 0, 33) == (0, [0x3f800000] * 4, [15, 62, 33])
+finally:
+    destroy(handle)
+
+bad_helpers = [
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, F, P + 2), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # self
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, H + 1, P + 2), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # missing
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, H, P + 2, P + 2), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # excess arg
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, H, P + 1), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # address argument
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, H, HP + 1), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # cross-owner
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 4, H), inst(209, 5, P + 3), inst(225, 0, P + 4)])]),  # missing arg
+    closure([helper, replace_code(caller, basic[:4] + [
+        inst(226, 4, H, P + 3), inst(209, 5, P + 4), inst(225, 0, P + 5)])]),  # wrong value type
+    closure([helper, replace_code(caller, basic[:3] + [
+        inst(226, 5, H, P + 2), inst(225, 0, P + 3)])]),  # wrong result type
+    closure([(F, *helper[1:]), caller]),  # duplicate canonical function ID
+    closure([(H, 301, *helper[2:]), caller]),  # stage is not helper
+    closure([helper, (F, 302, 0, *caller[3:])]),  # overlapping locals
+    closure([helper, (F, 302, L, 1, [6], HP + 1, 5, caller_code)]),  # overlapping PCs
+    closure([helper, (F, 302, L, 1, [6], P, 5, basic)]),  # extra unreachable helper
+    closure([replace_code(helper, [inst(226, 4, F), inst(225, 0, HP)]), caller]),  # later target
+    closure(chain(17)),  # depth cap
+    closure(chain(6, 220)),  # aggregate arena cap (individually bounded frames)
+]
+for candidate in bad_helpers:
+    handle, status, _ = create(candidate)
+    assert not handle and status == 1, (status, len(candidate))
+print("RTSL private v2 helper DAG, shared fuel, frame reset, uniform and hostile closure tests passed")

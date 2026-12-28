@@ -32,3 +32,104 @@ mask boundary and nested/repeated helper differential, exact failure PC
 and step counts at child entry/return, prior 808-word parity and full
 regressions. Checked integer arithmetic and typed integer boundary not
 approved here, untouched. No main/production renderer edits.
+
+Verified continuation (native helper milestone A)
+-------------------------------------------------
+
+The v2 producer, independently checked native plan and bounded reusable
+arena above were built and executed using LLVM22.1.8 and shared exact
+Crucible 66f56fe (0.2.0 edition 12-2026 CBI-7). The active v1 native proof
+was not changed until this continuation was tested. No checked integer
+operations, conversions, public integer ABI, renderer or Windows changes
+are included.
+
+The native module audit now checks exact permitted direct-call counts for
+each validated internal target and one wrapper call to the selected stage.
+Only the wrapper is externally visible. Existing resolver-disabled
+inactive platform, no arbitrary LLVM text entry, fixed process-symbol
+lookup rejection and LLVM validation remain intact. Child argument
+readiness is checked before copying any words, and parameter/result/ready
+regions are disjoint. The fixed arena excludes runtime stack spills, so
+the documented 16K-word cap is allocated shader data, not an exact upper
+bound on platform machine stack bytes. Direct call depth is capped at 16.
+
+Independent parity with unchanged Rutile 4ea8dbf reference:
+5464/5464 words were bit-identical, including 4224 shader output words and
+155 eight-word outcome records (status/function/PC/steps plus four result
+or sentinel words). Prior 808-word proof remains in exactly the same order.
+New workloads:
+- Both actual voxel vertex stages: 32 inputs each, 14 input -> 15 output
+  words, plus the distinct captured 16-word mat4 used inside make_vertex.
+- Actual voxel terrain fragment: 576 combinations of all 16 masks,
+  -0.001/0/+0.001 perturbation and 12 edge/corner/inside-outside threshold
+  UV cases. Independent expected colors based on the original Rutile
+  voxel_shader checks also pass. The actual water fragment was retained
+  from the earlier proof.
+- New generated helper-calls shader: 0, 1, 2 and 3 argument helpers,
+  nested/repeated calls, mutable parameter copy, fresh local state, bool
+  and vector returns, all 32 input cases. Existing RTSL helpers.rtsl
+  (helper plus while loop) generated and executed for another 32 cases.
+- 129 budgets of actual generated nested helper shader, including budget
+  0 through 127 and a successful 1024. Original caller/child function IDs,
+  PC and consumed steps agree to the reference.
+- Two canonical hand-authored failure artifacts: a second child invocation
+  skips a previously initialized value and fails at function 0, PC 6,
+  attempted step 19; unavailable caller argument fails before entering
+  the helper at function 1, PC 6, attempted step 3. Absent uniform read
+  in an actual generated helper fails at the child identity; opposite
+  control path skips helper and binding, succeeds. All failures leave
+  four exact output sentinels unchanged. These tests are separate from
+  malformed-plan rejection.
+
+The private v2 bridge tests preserve former predicate/fuel/readiness/
+uniform/hostile tests and add direct exact fuel boundary at child entry,
+child return, resumed caller; helper frame reset; absent child uniform;
+malformed target/arity/type/address role/cross-owner/duplicate ID/range/
+extra helper/depth/aggregate arena; a valid 16-frame chain; and retained
+process isolation. Each of the 16 selected native proof entries compiles
+and destructs exactly once despite many calls. Separate native triangle,
+scalar arithmetic and branch cases also pass. All real RTSL compiler CLI,
+IR verifier, binary32, interface-layout, LSP and RTSD1 regressions passed.
+
+Actual stage invocation performance, not rendering or FPS:
+the benchmark loads the same voxel terrain artifact, measures native
+canonical validation+eager JIT preparation separately from 4096 calls,
+and reference artifact parse+selection separately from 4096 interpreter
+invocations. Both use identical terrain probes, input generation and
+rolling digest of every output word (f3f48755). Native benchmark checks
+one compilation and one destruction, including explicit relocation for
+cleanup. Three-run median on the final audited Linux build:
+  native preparation      380.277 ms
+  reference preparation     0.412 ms
+  native 4096 warm calls    2.967 ms
+  reference 4096 calls    171.694 ms
+The warm stage invocation workload here is ~58x faster, but preparation
+cost is substantial, and this result cannot predict raster/render
+performance. No claim for GPU or Windows. Initial CMake configure ~0.48s,
+clean bridge build 11.14s, incremental audit rebuild 5.13s, rtslc build
+9.08s, focused native/reference targets ~1-2s; final private tests ~0.18s,
+differential process total ~0.78s including compilation of all 16 entries.
+These are measured local verification times.
+
+Reproduction: follow native-cfg-wip.txt build instructions through native
+bridge and rtslc, with Rutile 4ea8dbf as sibling checkout, then from
+tests/native (LD_LIBRARY_PATH contains LLVM and native bridge libraries):
+
+  for s in triangle arithmetic unsupported-uniform branch branchless conditional-uniform helper-calls helper-uniform; do
+      ../../.build/debug/rtslc "$s.rtsl" -o ".build/$s.rtslir"
+  done
+  ../../.build/debug/rtslc ../fixtures/helpers.rtsl -o .build/actual-helpers.rtslir
+  ../../.build/debug/rtslc ../../../Rutile/examples/02-spinning-cube/cube.rtsl -o .build/cube.rtslir
+  ../../.build/debug/rtslc ../../../Rutile/examples/08-voxel-renderer/voxel.rtsl -o .build/voxel.rtslir
+  crucible --batch build cinnabar.yaml native-tests
+  crucible --batch build cinnabar.yaml parity-tests
+  crucible --batch build cinnabar.yaml reference-parity-tests
+  .build/debug/native-tests .build/triangle.rtslir .build/arithmetic.rtslir \
+      .build/unsupported-uniform.rtslir .build/branch.rtslir
+  python3 bridge_checks.py ../../native/llvm/.build/librtsl_llvm.so
+  python3 parity_checks.py .build/debug/parity-tests .build/debug/reference-parity-tests \
+      .build/cube.rtslir .build/voxel.rtslir .build/branchless.rtslir \
+      non-dominating.rtslir fuel-loop.rtslir .build/conditional-uniform.rtslir \
+      .build/helper-calls.rtslir .build/actual-helpers.rtslir helper-failure.rtslir \
+      call-argument-skip.rtslir .build/helper-uniform.rtslir
+  python3 benchmark.py .build/debug/parity-tests .build/debug/reference-parity-tests .build/voxel.rtslir

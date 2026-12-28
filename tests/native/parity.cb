@@ -29,9 +29,13 @@ fn compare_stage(std::string_view artifact,
     u32[64] input;
     u32[64] output;
     u32[16] matrix;
-    for (i32 iteration = 0; iteration < 32; ++iteration) {
+    bool terrain = entry == "terrain" && stage == native_stage::fragment;
+    i32 iterations = 32;
+    if (terrain) { iterations = 576; }
+    for (i32 iteration = 0; iteration < iterations; ++iteration) {
         for (usize lane = 0; lane < expected_inputs; ++lane) {
-            input[lane] = probe_input(iteration, lane, edges);
+            if (terrain) { input[lane] = probe_terrain(iteration, lane); }
+            else { input[lane] = probe_input(iteration, lane, edges); }
         }
         for (usize lane = 0; lane < expected_uniforms; ++lane) {
             matrix[lane] = probe_uniform(iteration, lane);
@@ -69,29 +73,21 @@ fn compare_stage(std::string_view artifact,
     return 0;
 }
 
-fn rejects_stage(std::string_view artifact,
-    std::string_view entry,
-    native_stage stage)
-    -> bool {
-    return compiled_shader::compile(artifact, entry, stage) ?? {
-        case native_error error: yield error == native_error::unsupported;
-        default: yield false;
-    };
-}
-
 fn probe_failure(std::string_view artifact,
     usize input_count,
-    bool conditional)
+    bool conditional,
+    bool sweep)
     -> i32 {
     compiled_shader shader = compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
         case compiled_shader value: yield $value;
         default: return 60;
     };
     u32[3] input = {0x3f800000, 0x3f800000, 0x3f800000};
-    u32[4] budgets = {0, 2, 3, 64};
-    for (usize index = 0; index < 4; ++index) {
+    usize cases = 4;
+    if (sweep) { cases = 129; }
+    for (usize index = 0; index < cases; ++index) {
         u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
-        shader.invoke(&input[0], input_count, &output[0], 4, nullptr, 0, budgets[index]) ?? {
+        shader.invoke(&input[0], input_count, &output[0], 4, nullptr, 0, probe_budget(index, sweep)) ?? {
             case void:
                 emit_probe(0, 0, 0, 0, &output[0]);
                 yield;
@@ -116,14 +112,57 @@ fn probe_failure(std::string_view artifact,
     return 0;
 }
 
+fn benchmark(std::string_view artifact) -> i32 {
+    u64 compiled = rtsl_llvm_test_compilations();
+    u64 destroyed = rtsl_llvm_test_destructions();
+    u64 prepare_start = monotonic_ns() ?? { case u64 value: yield value; default: return 70; };
+    u64 warm_start;
+    u64 warm_end;
+    u32 digest = 0x811c9dc5;
+    compiled_shader shader = compiled_shader::compile(artifact, "terrain", native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        default: return 71;
+    };
+    if (shader.input_words() != 15 || shader.output_words() != 4 || shader.uniform_words() != 0) { return 72; }
+    warm_start = monotonic_ns() ?? { case u64 value: yield value; default: return 73; };
+    u32[15] words;
+    u32[4] result;
+    for (i32 iteration = 0; iteration < 4096; ++iteration) {
+        for (usize lane = 0; lane < 15; ++lane) {
+            words[lane] = probe_terrain(iteration % 576, lane);
+        }
+        shader.invoke(&words[0], 15, &result[0], 4, nullptr, 0, 1024) ?? {
+            case void: yield;
+            default: return 74;
+        };
+        for (usize lane = 0; lane < 4; ++lane) { digest = (digest ^ result[lane]) * 0x01000193; }
+    }
+    warm_end = monotonic_ns() ?? { case u64 value: yield value; default: return 75; };
+    discard $shader;
+    if (rtsl_llvm_test_compilations() != compiled + 1 || rtsl_llvm_test_destructions() != destroyed + 1) { return 76; }
+    emit_word(digest);
+    emit_duration(warm_start - prepare_start);
+    emit_duration(warm_end - warm_start);
+    return 0;
+}
+
 fn main(i32 argc, char** argv) -> i32 {
-    if (argc != 7) { return 100; }
+    if (argc == 2) {
+        std::string artifact = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 100; };
+        return benchmark(std::string_view(artifact));
+    }
+    if (argc != 12) { return 100; }
     std::string cube = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
     std::string voxel = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
     std::string branchless = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
     std::string non_dominating = read_file(argv[4]) ?? { case std::string value: yield $value; default: return 106; };
     std::string loop = read_file(argv[5]) ?? { case std::string value: yield $value; default: return 107; };
     std::string conditional = read_file(argv[6]) ?? { case std::string value: yield $value; default: return 108; };
+    std::string helpers = read_file(argv[7]) ?? { case std::string value: yield $value; default: return 109; };
+    std::string actual_helpers = read_file(argv[8]) ?? { case std::string value: yield $value; default: return 110; };
+    std::string helper_failure = read_file(argv[9]) ?? { case std::string value: yield $value; default: return 111; };
+    std::string caller_failure = read_file(argv[10]) ?? { case std::string value: yield $value; default: return 112; };
+    std::string helper_uniform = read_file(argv[11]) ?? { case std::string value: yield $value; default: return 113; };
     u64 compilations = rtsl_llvm_test_compilations();
     u64 destructions = rtsl_llvm_test_destructions();
     i32 result = compare_stage(std::string_view(cube), "main", native_stage::vertex, 9, 10, 16, false);
@@ -134,18 +173,31 @@ fn main(i32 argc, char** argv) -> i32 {
     if (result != 0) { return result; }
     result = compare_stage(std::string_view(branchless), "main", native_stage::fragment, 6, 4, 0, true);
     if (result != 0) { return result; }
-    if (!rejects_stage(std::string_view(voxel), "terrain", native_stage::vertex) ||
-        !rejects_stage(std::string_view(voxel), "terrain", native_stage::fragment) ||
-        !rejects_stage(std::string_view(voxel), "water", native_stage::vertex)) {
-        return 105;
-    }
-    result = probe_failure(std::string_view(non_dominating), 1, false);
+    result = probe_failure(std::string_view(non_dominating), 1, false, false);
     if (result != 0) { return result; }
-    result = probe_failure(std::string_view(loop), 1, false);
+    result = probe_failure(std::string_view(loop), 1, false, false);
     if (result != 0) { return result; }
-    result = probe_failure(std::string_view(conditional), 3, true);
+    result = probe_failure(std::string_view(conditional), 3, true, false);
     if (result != 0) { return result; }
-    if (rtsl_llvm_test_compilations() != compilations + 7 || rtsl_llvm_test_destructions() != destructions + 7) {
+    result = compare_stage(std::string_view(voxel), "terrain", native_stage::vertex, 14, 15, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(voxel), "water", native_stage::vertex, 14, 15, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(voxel), "terrain", native_stage::fragment, 15, 4, 0, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(helpers), "main", native_stage::fragment, 3, 4, 0, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(actual_helpers), "shade", native_stage::fragment, 3, 4, 0, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(helpers), 3, false, true);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(helper_failure), 1, false, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(caller_failure), 1, false, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(helper_uniform), 3, true, false);
+    if (result != 0) { return result; }
+    if (rtsl_llvm_test_compilations() != compilations + 16 || rtsl_llvm_test_destructions() != destructions + 16) {
         return 104;
     }
     return 0;

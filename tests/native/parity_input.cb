@@ -74,3 +74,62 @@ export fn emit_probe(u32 status,
         emit_word(words[index]);
     }
 }
+
+// Same actual terrain fragment layout and mask perturbations as
+// Rutile's voxel_shader checks, plus exact inside/outside UV boundaries.
+// 16 masks × 3 perturbations × 12 edge/corner cases.
+export fn probe_terrain(i32 iteration, usize lane) -> u32 {
+    i32 test = iteration % 12;
+    f32 mask = (f32)((iteration / 12) % 16) + (f32)(iteration / (12 * 16) - 1) * 0.001;
+    f32 x = 0.5;
+    f32 y = 0.5;
+    if (test == 0 || test == 4 || test == 7) { x = 0.1249; }
+    else if (test == 1 || test == 5 || test == 6) { x = 0.875; }
+    else if (test == 8) { x = 0.125; }
+    else if (test == 9) { x = 0.8749; }
+    if (test == 2 || test == 4 || test == 5) { y = 0.1249; }
+    else if (test == 3 || test == 6 || test == 7) { y = 0.875; }
+    else if (test == 10) { y = 0.125; }
+    else if (test == 11) { y = 0.8749; }
+    f32 value = 0.0;
+    switch (lane) {
+        case 3: value = 1.0; break;
+        case 4: value = 0.2; break;
+        case 5: value = 0.4; break;
+        case 6: value = 0.6; break;
+        case 8: value = 1.0; break;
+        case 10: value = 0.7; break;
+        case 11: value = x; break;
+        case 12: value = y; break;
+        case 13:
+            if (test < 4 || test >= 8) { value = mask; }
+            break;
+        case 14:
+            if (test >= 4 && test < 8) { value = mask; }
+            break;
+        default: break;
+    }
+    return float_bits(value);
+}
+
+export fn probe_budget(usize index, bool sweep) -> u32 {
+    if (sweep) {
+        if (index == 128) { return 1024; }
+        return (u32)index;
+    }
+    u32[4] budgets = {0, 2, 3, 64};
+    return budgets[index];
+}
+
+// Linux-only benchmark target; report separate preparation and invocation
+// intervals from CLOCK_MONOTONIC, not framebuffer timing.
+export fn monotonic_ns() -> u64 | std::no_value {
+    clib::timespec instant;
+    if (clib::clock_gettime(clib::CLOCK_MONOTONIC, &instant) != 0) { return std::no_value(); }
+    return (u64)instant.tv_sec * (u64)1000000000 + (u64)instant.tv_nsec;
+}
+
+export fn emit_duration(u64 nanoseconds) {
+    emit_word((u32)(nanoseconds >> 32));
+    emit_word((u32)nanoseconds);
+}

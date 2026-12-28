@@ -1,0 +1,41 @@
+struct Input {
+    vec3 color;
+};
+
+fn seed() -> f32 {
+    return 0.25;
+}
+
+fn increment(f32 value) -> f32 {
+    value = value + seed();
+    return value;
+}
+
+fn pair(f32 first, f32 second) -> f32 {
+    return first + increment(second);
+}
+
+fn triple(f32 first, f32 second, f32 third) -> f32 {
+    f32 local;
+    local = first + second;
+    return local + third;
+}
+
+fn positive(f32 value) -> bool {
+    return value > 0.0;
+}
+
+fn evaluate(f32 value) -> vec3 {
+    f32 first = increment(value);
+    f32 second = pair(value, first);
+    return vec3(first, second, triple(first, second, value));
+}
+
+#[stage : fragment]
+fn main(Input input) -> vec4 {
+    vec3 result = evaluate(input.color.x);
+    if (positive(input.color.x)) {
+        return vec4(result, input.color.x);
+    }
+    return vec4(result * -1.0, input.color.x);
+}

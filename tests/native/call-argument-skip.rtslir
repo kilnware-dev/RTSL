@@ -1,0 +1,28 @@
+RTSL-IR 2
+type 0 0 -1 0 - -1 0 0
+type 1 1 -1 0 - -1 0 0
+type 2 2 -1 0 - -1 0 0
+type 3 3 -1 0 - -1 0 0
+type 4 4 -1 0 - -1 0 0
+type 5 5 4 4 - -1 0 0
+type 6 7 -1 0 Position -1 0 1
+type 7 7 -1 0 Input -1 1 1
+field 0 position 5 1
+field 1 value 4 0
+function 0 identity 0 4 0 1 1 0 3
+function 1 main 2 5 1 1 1 3 6
+local 0 value 4 1
+local 1 input 7 1
+interface 1 0 1 4 0 1
+interface 1 1 -1 5 0 1
+attribute 3 1 stage 667261676d656e74
+inst 0 3 4 0 -1 -1 -1
+inst 1 6 4 0 -1 -1 -1
+inst 2 25 0 1 -1 -1 -1
+inst 3 1 1 false -1 -1 -1
+inst 4 24 0 3 6 -1 -1
+inst 5 1 4 3f800000 -1 -1 -1
+inst 6 26 4 0 5 -1 -1
+inst 7 9 5 6 -1 -1 -1
+inst 8 25 0 7 -1 -1 -1
+end

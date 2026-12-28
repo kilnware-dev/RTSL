@@ -1,0 +1,14 @@
+struct Input { vec3 color; };
+uniform mat4 scene;
+
+fn transform(vec4 point) -> vec4 {
+    return scene * point;
+}
+
+#[stage : fragment]
+fn main(Input input) -> vec4 {
+    if (input.color.x > 0.0) {
+        return transform(vec4(input.color, 1.0));
+    }
+    return vec4(0.0);
+}

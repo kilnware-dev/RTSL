@@ -634,21 +634,20 @@ bool audit(const Plan& p, const llvm::Module& module,
     for (size_t index = 0; index < functions.size(); ++index) {
         const auto* fn = functions[index];
         if (fn->isDeclaration() || !fn->hasInternalLinkage()) { return false; }
-        size_t count = 0;
+        std::vector<size_t> remaining(functions.size());
+        for (size_t child : p.frames[index].calls) { ++remaining[child]; }
         for (const auto& block : *fn) {
             for (const auto& instruction : block) {
                 if (const auto* call_site = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
                     const auto* target = call_site->getCalledFunction();
-                    bool matched = false;
-                    for (size_t child : p.frames[index].calls) {
-                        if (functions[child] == target && child < index) { matched = true; break; }
-                    }
-                    if (!matched) { return false; }
-                    ++count;
+                    auto found = std::find(functions.begin(), functions.end(), target);
+                    size_t child = size_t(found - functions.begin());
+                    if (child >= index || remaining[child] == 0) { return false; }
+                    --remaining[child];
                 }
             }
         }
-        if (count != p.frames[index].calls.size()) { return false; }
+        if (std::any_of(remaining.begin(), remaining.end(), [](size_t count) { return count != 0; })) { return false; }
     }
     if (entry->isDeclaration() || !entry->hasExternalLinkage()) { return false; }
     size_t entry_calls = 0;
