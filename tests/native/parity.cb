@@ -1,0 +1,105 @@
+include <std>;
+include <clib>;
+include <rtsl_native>;
+include <rtsl_llvm_bridge>;
+
+import <std::bytes>;
+import <std::string>;
+import <std::string_view>;
+import <clib>;
+import <rtsl_native>;
+import <rtsl_llvm_bridge>;
+
+include "parity_input.cb";
+import "parity_input.cb";
+fn compare_stage(std::string_view artifact,
+    std::string_view entry,
+    native_stage stage,
+    usize expected_inputs,
+    usize expected_outputs,
+    usize expected_uniforms,
+    bool edges)
+    -> i32 {
+    compiled_shader shader = compiled_shader::compile(artifact, entry, stage) ?? {
+        case compiled_shader value: yield $value;
+        case native_error error: return 10 + (i32)error;
+    };
+    if (shader.input_words() != expected_inputs || shader.output_words() != expected_outputs ||
+        shader.uniform_words() != expected_uniforms) { return 20; }
+    u32[64] input;
+    u32[64] output;
+    u32[16] matrix;
+    for (i32 iteration = 0; iteration < 32; ++iteration) {
+        for (usize lane = 0; lane < expected_inputs; ++lane) {
+            input[lane] = probe_input(iteration, lane, edges);
+        }
+        for (usize lane = 0; lane < expected_uniforms; ++lane) {
+            matrix[lane] = probe_uniform(iteration, lane);
+        }
+        if (expected_uniforms != 0) {
+            output[0] = 0x55aa55aa;
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs) ?? {
+                case native_error error:
+                    if (error != native_error::invalid_arguments) { return 23; }
+                    yield;
+                default: return 24;
+            };
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, nullptr, expected_uniforms) ?? {
+                case native_error error:
+                    if (error != native_error::invalid_arguments) { return 25; }
+                    yield;
+                default: return 26;
+            };
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms - 1) ?? {
+                case native_error error:
+                    if (error != native_error::invalid_arguments) { return 27; }
+                    yield;
+                default: return 28;
+            };
+            if (output[0] != 0x55aa55aa) { return 36; }
+        }
+        shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms) ?? {
+            case void: yield;
+            default: return 29;
+        };
+        for (usize lane = 0; lane < expected_outputs; ++lane) {
+            emit_word(output[lane]);
+        }
+    }
+    return 0;
+}
+
+fn rejects_stage(std::string_view artifact,
+    std::string_view entry,
+    native_stage stage)
+    -> bool {
+    return compiled_shader::compile(artifact, entry, stage) ?? {
+        case native_error error: yield error == native_error::unsupported;
+        default: yield false;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 4) { return 100; }
+    std::string cube = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
+    std::string voxel = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
+    std::string branchless = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
+    u64 compilations = rtsl_llvm_test_compilations();
+    u64 destructions = rtsl_llvm_test_destructions();
+    i32 result = compare_stage(std::string_view(cube), "main", native_stage::vertex, 9, 10, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(voxel), "water", native_stage::fragment, 15, 4, 0, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(branchless), "main", native_stage::fragment, 6, 4, 0, true);
+    if (result != 0) { return result; }
+    if (!rejects_stage(std::string_view(cube), "main", native_stage::fragment) ||
+        !rejects_stage(std::string_view(voxel), "terrain", native_stage::vertex) ||
+        !rejects_stage(std::string_view(voxel), "terrain", native_stage::fragment) ||
+        !rejects_stage(std::string_view(voxel), "water", native_stage::vertex)) {
+        return 105;
+    }
+    if (rtsl_llvm_test_compilations() != compilations + 3 || rtsl_llvm_test_destructions() != destructions + 3) {
+        return 104;
+    }
+    return 0;
+}

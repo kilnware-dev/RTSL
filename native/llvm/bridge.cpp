@@ -21,12 +21,13 @@
 #endif
 
 namespace {
-using Entry = void (*)(const uint32_t*, uint32_t*);
+using Entry = void (*)(const uint32_t*, uint32_t*, const uint32_t*);
 struct Program {
     std::unique_ptr<llvm::orc::LLJIT> jit;
     Entry entry;
     size_t input_words;
     size_t output_words;
+    size_t uniform_words;
 };
 std::once_flag initialize_flag;
 bool initialization_failed = false;
@@ -37,15 +38,16 @@ constexpr size_t max_module_bytes = 4 * 1024 * 1024;
 
 // The bridge accepts only the provider's deliberately tiny, bounded memory
 // grammar. This also catches lowering bugs before executing native code.
-enum class Memory { invalid, input, output, storage };
+enum class Memory { invalid, input, output, uniform, storage };
 struct Address { Memory memory; uint64_t index; };
 
 Address address(const llvm::Value* value,
                 const llvm::Function& function,
                 size_t input_words,
-                size_t output_words) {
+                size_t output_words, size_t uniform_words) {
     const auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(value);
-    if (!gep || !gep->getSourceElementType()->isIntegerTy(32) || gep->getNumIndices() != 1) {
+    if (!gep || !gep->getSourceElementType()->isIntegerTy(32) || gep->getNumIndices() != 1 ||
+        gep->getPointerAddressSpace() != 0 || gep->getNoWrapFlags() != llvm::GEPNoWrapFlags::none()) {
         return {Memory::invalid, 0};
     }
     const auto* index = llvm::dyn_cast<llvm::ConstantInt>(gep->idx_begin()->get());
@@ -55,6 +57,7 @@ Address address(const llvm::Value* value,
     uint64_t offset = index->getZExtValue();
     const auto* base = gep->getPointerOperand();
     if (base == function.getArg(0) && offset < input_words) { return {Memory::input, offset}; }
+    if (base == function.getArg(2) && offset < uniform_words) { return {Memory::uniform, offset}; }
     if (base == function.getArg(1) && offset < output_words) { return {Memory::output, offset}; }
     const auto* storage = llvm::dyn_cast<llvm::AllocaInst>(base);
     if (storage && storage->getAllocatedType()->isIntegerTy(32)) {
@@ -67,24 +70,26 @@ Address address(const llvm::Value* value,
     return {Memory::invalid, 0};
 }
 
-bool valid_module(const llvm::Module& module, size_t input_words, size_t output_words) {
+bool valid_module(const llvm::Module& module, size_t input_words, size_t output_words, size_t uniform_words) {
     if (!module.global_empty() || !module.alias_empty() || !module.ifunc_empty() ||
-        !module.getModuleInlineAsm().empty() || module.size() != 1 || llvm::verifyModule(module, nullptr)) {
+        !module.getModuleInlineAsm().empty() || !module.named_metadata_empty() || module.size() != 1 || llvm::verifyModule(module, nullptr)) {
         return false;
     }
     const auto& function = *module.begin();
     if (function.getName() != "rtsl_entry" || function.isDeclaration() || function.isVarArg() ||
-        function.arg_size() != 2 || !function.getReturnType()->isVoidTy() || function.size() != 1 ||
-        function.getCallingConv() != llvm::CallingConv::C || !function.getAttributes().isEmpty()) {
+        function.arg_size() != 3 || !function.getReturnType()->isVoidTy() || function.size() != 1 ||
+        function.getCallingConv() != llvm::CallingConv::C || !function.getAttributes().isEmpty() ||
+        function.hasMetadata()) {
         return false;
     }
     for (const auto& arg : function.args()) {
-        if (!arg.getType()->isPointerTy()) { return false; }
+        if (!arg.getType()->isPointerTy() || arg.getType()->getPointerAddressSpace() != 0) { return false; }
     }
     size_t allocas = 0;
     bool initialized[4096] = {};
     bool written[max_words] = {};
     for (const auto& instruction : function.front()) {
+        if (instruction.hasMetadata()) { return false; }
         for (const auto& operand : instruction.operands()) {
             if (llvm::isa<llvm::UndefValue>(operand.get()) || llvm::isa<llvm::PoisonValue>(operand.get()) ||
                 llvm::isa<llvm::ConstantExpr>(operand.get()) || llvm::isa<llvm::GlobalValue>(operand.get())) {
@@ -96,6 +101,7 @@ bool valid_module(const llvm::Module& module, size_t input_words, size_t output_
                 auto& storage = llvm::cast<llvm::AllocaInst>(instruction);
                 auto* count = llvm::dyn_cast<llvm::ConstantInt>(storage.getArraySize());
                 if (++allocas != 1 || !storage.getAllocatedType()->isIntegerTy(32) || !count ||
+                    storage.getAddressSpace() != 0 || storage.getAlign().value() != 4 ||
                     count->isNegative() || count->getValue().getActiveBits() > 32 || count->getZExtValue() > 4096) {
                     return false;
                 }
@@ -103,7 +109,7 @@ bool valid_module(const llvm::Module& module, size_t input_words, size_t output_
             }
             case llvm::Instruction::Load: {
                 auto& load = llvm::cast<llvm::LoadInst>(instruction);
-                auto location = address(load.getPointerOperand(), function, input_words, output_words);
+                auto location = address(load.getPointerOperand(), function, input_words, output_words, uniform_words);
                 if (!load.getType()->isIntegerTy(32) || load.isVolatile() || load.isAtomic() || load.getAlign().value() > 4 ||
                     location.memory == Memory::invalid || location.memory == Memory::output ||
                     (location.memory == Memory::storage && !initialized[location.index])) {
@@ -113,9 +119,9 @@ bool valid_module(const llvm::Module& module, size_t input_words, size_t output_
             }
             case llvm::Instruction::Store: {
                 auto& store = llvm::cast<llvm::StoreInst>(instruction);
-                auto location = address(store.getPointerOperand(), function, input_words, output_words);
+                auto location = address(store.getPointerOperand(), function, input_words, output_words, uniform_words);
                 if (!store.getValueOperand()->getType()->isIntegerTy(32) || store.isVolatile() || store.isAtomic() ||
-                    store.getAlign().value() > 4 || location.memory == Memory::invalid || location.memory == Memory::input) {
+                    store.getAlign().value() > 4 || location.memory == Memory::invalid || (location.memory == Memory::input || location.memory == Memory::uniform)) {
                     return false;
                 }
                 if (location.memory == Memory::storage) { initialized[location.index] = true; }
@@ -123,7 +129,7 @@ bool valid_module(const llvm::Module& module, size_t input_words, size_t output_
                 break;
             }
             case llvm::Instruction::GetElementPtr:
-                if (address(&instruction, function, input_words, output_words).memory == Memory::invalid) { return false; }
+                if (address(&instruction, function, input_words, output_words, uniform_words).memory == Memory::invalid) { return false; }
                 break;
             case llvm::Instruction::BitCast: {
                 const auto* from = instruction.getOperand(0)->getType();
@@ -139,6 +145,25 @@ bool valid_module(const llvm::Module& module, size_t input_words, size_t output_
             case llvm::Instruction::FDiv:
             case llvm::Instruction::FNeg:
                 if (!instruction.getType()->isFloatTy()) { return false; }
+                break;
+            case llvm::Instruction::FCmp:
+                if (!instruction.getOperand(0)->getType()->isFloatTy()) { return false; }
+                break;
+            case llvm::Instruction::ICmp: {
+                const auto& comparison = llvm::cast<llvm::ICmpInst>(instruction);
+                if (!comparison.getOperand(0)->getType()->isIntegerTy(32) || comparison.hasSameSign() ||
+                    (comparison.getPredicate() != llvm::CmpInst::ICMP_EQ &&
+                     comparison.getPredicate() != llvm::CmpInst::ICMP_NE)) { return false; }
+                break;
+            }
+            case llvm::Instruction::ZExt:
+                if (!instruction.getOperand(0)->getType()->isIntegerTy(1) ||
+                    !instruction.getType()->isIntegerTy(32) ||
+                    llvm::cast<llvm::ZExtInst>(instruction).hasNonNeg()) { return false; }
+                break;
+            case llvm::Instruction::Select:
+                if (!instruction.getType()->isIntegerTy(32) ||
+                    !instruction.getOperand(0)->getType()->isIntegerTy(1)) { return false; }
                 break;
             case llvm::Instruction::Ret:
                 break;
@@ -161,11 +186,12 @@ RTSL_EXPORT void* rtsl_llvm_compile(const char* text,
                                    size_t length,
                                    size_t input_words,
                                    size_t output_words,
+                                   size_t uniform_words,
                                    int32_t* status) {
     if (!status) { return nullptr; }
     *status = 1;
     if (!text || length == 0 || length > max_module_bytes || input_words == 0 ||
-        input_words > max_words || output_words == 0 || output_words > max_words) {
+        input_words > max_words || output_words == 0 || output_words > max_words || uniform_words > 16) {
         return nullptr;
     }
     try {
@@ -176,7 +202,7 @@ RTSL_EXPORT void* rtsl_llvm_compile(const char* text,
         auto context = std::make_unique<llvm::LLVMContext>();
         llvm::SMDiagnostic diagnostic;
         auto module = llvm::parseAssemblyString(llvm::StringRef(text, length), diagnostic, *context);
-        if (!module || !valid_module(*module, input_words, output_words)) { return nullptr; }
+        if (!module || !valid_module(*module, input_words, output_words, uniform_words)) { return nullptr; }
         auto result = llvm::orc::LLJITBuilder().create();
         if (!result) { llvm::consumeError(result.takeError()); *status = 2; return nullptr; }
         auto jit = std::move(*result);
@@ -194,6 +220,7 @@ RTSL_EXPORT void* rtsl_llvm_compile(const char* text,
         owner->entry = address->toPtr<Entry>();
         owner->input_words = input_words;
         owner->output_words = output_words;
+        owner->uniform_words = uniform_words;
         *status = 0;
         ++compiled_count;
         return owner.release();
@@ -207,11 +234,14 @@ RTSL_EXPORT int rtsl_llvm_invoke(void* handle,
                                 const uint32_t* input,
                                 size_t input_words,
                                 uint32_t* output,
-                                size_t output_words) {
+                                size_t output_words,
+                                const uint32_t* uniform,
+                                size_t uniform_words) {
     auto* program = static_cast<Program*>(handle);
     if (!program || !input || !output || input_words != program->input_words ||
-        output_words != program->output_words) { return 1; }
-    program->entry(input, output);
+        output_words != program->output_words || uniform_words != program->uniform_words ||
+        (uniform_words != 0 && !uniform)) { return 1; }
+    program->entry(input, output, uniform);
     return 0;
 }
 

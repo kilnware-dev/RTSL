@@ -1,0 +1,81 @@
+include <std>;
+include <clib>;
+include "backends/rt-software/interpreter/reader.cb";
+include "backends/rt-software/interpreter/invocation.cb";
+
+import <std::bytes>;
+import <std::vector>;
+import <std::error>;
+import <std::string>;
+import <std::string_view>;
+import <clib>;
+import "backends/rt-software/interpreter/reader.cb";
+import "backends/rt-software/interpreter/module.cb";
+import "backends/rt-software/interpreter/invocation.cb";
+
+include "parity_input.cb";
+import "parity_input.cb";
+fn compare_stage(std::string_view artifact,
+    std::string_view entry,
+    i32 stage_id,
+    usize expected_inputs,
+    usize expected_outputs,
+    usize expected_uniforms,
+    bool edges)
+    -> i32 {
+    ir_module program = read_ir(artifact) ?? { default: return 21; };
+    i32 selected = -1;
+    for (usize index = 0; index < program.functions.size(); ++index) {
+        ir_function& definition = program.functions.data()[index];
+        if (definition.stage == stage_id && program.spelling(definition.name) == entry) {
+            selected = (i32)index;
+        }
+    }
+    if (selected < 0) { return 22; }
+    ir_component[64] parameter;
+    ir_component[16] uniforms;
+    for (i32 iteration = 0; iteration < 32; ++iteration) {
+        for (usize lane = 0; lane < expected_inputs; ++lane) {
+            parameter[lane].floating = as_float(probe_input(iteration, lane, edges));
+        }
+        for (usize lane = 0; lane < expected_uniforms; ++lane) {
+            uniforms[lane].floating = as_float(probe_uniform(iteration, lane));
+        }
+        ir_invocation invocation = begin_invocation(program, selected) ?? { default: return 30; };
+        i32 first = program.functions.data()[(usize)selected].first_local;
+        set_parameter(@invocation, 0, program.locals.data()[(usize)first].type, &parameter[0], expected_inputs) ?? {
+            default: return 31;
+        };
+        if (expected_uniforms != 0) {
+            set_uniform(@invocation, 0, program.uniforms.data()[0].type, &uniforms[0], expected_uniforms) ?? {
+                default: return 32;
+            };
+        }
+        for (usize i = 0; i < 1024 && !invocation.complete; ++i) {
+            step(@invocation) ?? { default: return 33; };
+        }
+        ir_value_view result = inspect_result(invocation) ?? {
+            case ir_value_view value: yield value;
+            default: return 34;
+        };
+        if (result.count != expected_outputs) { return 35; }
+        for (usize lane = 0; lane < expected_outputs; ++lane) {
+            emit_word(float_bits(result.data[lane].floating));
+        }
+    }
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 4) { return 100; }
+    std::string cube = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
+    std::string voxel = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
+    std::string branchless = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
+    i32 result = compare_stage(std::string_view(cube), "main", 1, 9, 10, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(voxel), "water", 2, 15, 4, 0, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(branchless), "main", 2, 6, 4, 0, true);
+    if (result != 0) { return result; }
+    return 0;
+}

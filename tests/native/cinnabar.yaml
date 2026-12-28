@@ -11,6 +11,14 @@ targets:
   native-tests:
     type: executable
     entry: main.cb
+  parity-tests:
+    type: executable
+    entry: parity.cb
+  reference-parity-tests:
+    type: executable
+    entry: reference_parity.cb
+    source-paths:
+      - ../../../Rutile
   rtsl_llvm_bridge:
     type: library-interface
     entry: ../../native/llvm/interface.cb

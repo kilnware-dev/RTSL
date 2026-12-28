@@ -1,0 +1,60 @@
+include <std>;
+include <clib>;
+import <std::bytes>;
+import <std::string>;
+import <std::error>;
+import <clib>;
+
+extern "C" fn fgetc(mut void* stream) -> i32;
+
+export fn read_file(char* path) -> std::string | std::no_value {
+    mut void* file = clib::fopen(path, "rb");
+    if (file == nullptr) { return std::no_value(); }
+    std::string text;
+    i32 byte = fgetc(file);
+    while (byte >= 0) {
+        @text.push_back((char)byte) ?? {
+            case void: yield;
+            default:
+                clib::fclose(file);
+                return std::no_value();
+        };
+        byte = fgetc(file);
+    }
+    clib::fclose(file);
+    return $text;
+}
+
+export fn float_bits(f32 value) -> u32 {
+    u32 bits;
+    std::bytes::copy(&bits, &value, 4);
+    return bits;
+}
+
+export fn as_float(u32 bits) -> f32 {
+    f32 value;
+    std::bytes::copy(&value, &bits, 4);
+    return value;
+}
+
+export fn probe_input(i32 iteration, usize lane, bool edges) -> u32 {
+    if (edges && (lane == 0 || lane == 3)) {
+        u32[8] probes = {0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7fc12345, 1};
+        if (lane == 0) { return probes[iteration % 8]; }
+        return probes[(iteration / 8 + iteration) % 8];
+    }
+    return float_bits((f32)((i32)lane - iteration) * 0.125);
+}
+
+export fn probe_uniform(i32 iteration, usize lane) -> u32 {
+    return float_bits((f32)((i32)lane + iteration - 8) * 0.0625);
+}
+
+export fn emit_word(u32 word) {
+    for (i32 shift = 28; shift >= 0; shift -= 4) {
+        i32 digit = (i32)((word >> shift) & 15);
+        if (digit < 10) { clib::putchar(48 + digit); }
+        else { clib::putchar(87 + digit); }
+    }
+    clib::putchar(10);
+}

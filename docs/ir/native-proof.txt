@@ -1,6 +1,7 @@
 RTSL native LLVM stage proof
 
-This isolated milestone is not the production software renderer. It uses
+The initial isolated milestone (before the branchless uniform checkpoint
+below) is not the production software renderer. It uses
 canonical rtsl_ir reader and verifier; only a bounded straight-line float
 subset is supported, sufficient for both stages of the current Rutile triangle.
 Other stage features, uniforms, branches, helpers, matrices and resource access
@@ -70,3 +71,70 @@ caller-owned std::string through an explicit mutable reference, kept live for
 parse and compilation, instead of moving a member. No compiler fix is included;
 clean main and the exact published checkpoint binaries were not rebuilt solely
 for this reproduction after the cloud reset.
+
+Branchless uniform and vector checkpoint
+---------------------------------------
+
+The native proof now supports exact 16-word column-major f32 mat4 uniform
+reads when the selected straight-line entry actually uses that uniform.
+A declaration unused by the selected entry imposes zero uniform words.
+Use compiled_shader::uniform_words() for the expected count and the
+six-argument invoke(input, input_count, output, output_count, uniform,
+uniform_count) overload. The original four-argument invoke stays valid for
+entries requiring no uniform. Wrong counts or null required uniform data
+return native_error::invalid_arguments before invocation. This prototype
+supports only one mat4 uniform if used, and float scalar/vector record
+boundaries; bools are internal words, no implicit conversion or ABI claim
+for arbitrary shader host types.
+
+Vector arithmetic including scalar splats, dot, maximum, mat4 * vec4,
+f32 comparison and internal boolean literals and logical-not lower to
+bounded straight-line LLVM. Maximum deliberately selects the original left
+word unless left < right, retaining signed-zero and NaN bits. Dot and
+mat4-vector accumulation start at +0 and round as separate f32 multiply
+and add (no fast-math, contraction, or fused multiply-add). IEEE ordered
+comparisons except unordered not-equal match the existing reference.
+The private bridge's third pointer allows only constant-offset reads of
+the declared uniform words. No uniform writes, external calls, metadata,
+arbitrary pointer casts, flagged GEPs or branch widening are accepted.
+The uniform pointer is not a GPU storage or descriptor ABI.
+
+Independent reference parity requires a sibling Rutile checkout at
+4ea8dbf30af1840ca4d54b94c95632fd175f0c1a. Its original software interpreter
+is compiled unmodified as its own test executable: including both IR
+representations in one Cinnabar target conflicts on global ir_type names.
+Both executables share parity_input.cb to generate exactly the same input
+and uniform words, load the same compiler-emitted artifact, and output
+one 8-digit hexadecimal word per result. Run from tests/native (after
+building native bridge and rtslc as above):
+
+  ../../.build/debug/rtslc ../../../Rutile/examples/02-spinning-cube/cube.rtsl -o .build/cube.rtslir
+  ../../.build/debug/rtslc ../../../Rutile/examples/08-voxel-renderer/voxel.rtsl -o .build/voxel.rtslir
+  ../../.build/debug/rtslc branchless.rtsl -o .build/branchless.rtslir
+  crucible --batch build cinnabar.yaml parity-tests
+  crucible --batch build cinnabar.yaml reference-parity-tests
+  python3 parity_checks.py .build/debug/parity-tests .build/debug/reference-parity-tests \
+      .build/cube.rtslir .build/voxel.rtslir .build/branchless.rtslir
+
+Linux LLVM22.1.8: 32 varied cube vertex invocations with non-diagonal mat4,
+32 voxel water fragment invocations with declared but unused uniform, and
+32 isolated max/dot/splat/vector arithmetic edge probes (signed zero,
+finite, infinity, quiet NaN and subnormal) produced 576/576 bit-identical
+words to the actual existing reference. The comparison runner permits
+NaN-class-only equality for arithmetic-generated NaNs (not maximum,
+which must retain exact bits). Native rejection checks cover missing/null/
+wrong uniform counts without output mutation, and actual cube fragment
+and voxel helper-dependent stages; all 3 successful native stages compile
+once and destruct once. Old native fixture tests and hostile bridge tests
+pass, including uniform write/read bounds, private comparison predicates
+and additional flagged GEP/metadata/alignment rejection. The fixture
+exercises internal bool lowering and the private predicate test verifies
+its canonical result independently, but bools are not exposed as stage
+output words. This is not complete cube or voxel support: cube fragment
+needs control-flow; voxel terrain and vertex stages need helpers/branches.
+Checked integer operations, general uniform types, loops, helpers, fuel/
+instruction failure details and general conversions remain unsupported.
+The compiler CLI, IR verifier, interface-layout, binary32, LSP and RTSD1
+debug-map regressions were also rebuilt and passed on Linux. No production
+Rutile changes, interpreter replacement, framebuffer parity, texture sampling,
+debugger or Windows verification are claimed.

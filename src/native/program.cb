@@ -22,9 +22,10 @@ private:
     mut void* handle;
     usize inputs;
     usize outputs;
+    usize uniforms;
 
-    fn compiled_shader(mut void* handle, usize inputs, usize outputs)
-        : this.handle = handle, this.inputs = inputs, this.outputs = outputs {}
+    fn compiled_shader(mut void* handle, usize inputs, usize outputs, usize uniforms)
+        : this.handle = handle, this.inputs = inputs, this.outputs = outputs, this.uniforms = uniforms {}
 
 public:
     fn ~compiled_shader() {
@@ -34,16 +35,29 @@ public:
     fn input_words(this) -> usize { return this.inputs; }
     fn output_words(this) -> usize { return this.outputs; }
 
+    fn uniform_words(this) -> usize { return this.uniforms; }
+
     fn invoke(this,
         u32* input,
         usize input_count,
         mut u32* output,
         usize output_count)
         -> void | native_error {
-        if (input_count != this.inputs || output_count != this.outputs) {
+        return this.invoke(input, input_count, output, output_count, nullptr, 0);
+    }
+
+    fn invoke(this,
+        u32* input,
+        usize input_count,
+        mut u32* output,
+        usize output_count,
+        u32* uniform,
+        usize uniform_count)
+        -> void | native_error {
+        if (uniform_count != this.uniforms || input_count != this.inputs || output_count != this.outputs) {
             return native_error::invalid_arguments;
         }
-        if (rtsl_llvm_invoke(this.handle, input, input_count, output, output_count) != 0) {
+        if (rtsl_llvm_invoke(this.handle, input, input_count, output, output_count, uniform, uniform_count) != 0) {
             return native_error::invalid_arguments;
         }
     }
@@ -90,10 +104,11 @@ public:
             text.size(),
             lowered.input_words,
             lowered.output_words,
+            lowered.uniform_words,
             &status);
         if (status != 0 || handle == nullptr) {
             return native_error::compilation_failure;
         }
-        return compiled_shader(handle, lowered.input_words, lowered.output_words);
+        return compiled_shader(handle, lowered.input_words, lowered.output_words, lowered.uniform_words);
     }
 }

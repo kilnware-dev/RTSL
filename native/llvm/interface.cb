@@ -4,12 +4,15 @@ module rtsl_llvm_bridge {
         usize length,
         usize input_words,
         usize output_words,
+        usize uniform_words,
         mut i32* status) -> mut void*;
     export extern "C" fn rtsl_llvm_invoke(mut void* handle,
         u32* input,
         usize input_words,
         mut u32* output,
-        usize output_words) -> i32;
+        usize output_words,
+        u32* uniform,
+        usize uniform_words) -> i32;
     export extern "C" fn rtsl_llvm_destroy(mut void* handle);
     export extern "C" fn rtsl_llvm_test_compilations() -> u64;
     export extern "C" fn rtsl_llvm_test_destructions() -> u64;
