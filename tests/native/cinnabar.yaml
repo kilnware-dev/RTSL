@@ -1,0 +1,17 @@
+version: "2026.12"
+platforms:
+  host:
+    triple: host
+    types:
+      - std::platform::Linux
+providers:
+  - type: directory
+    path: ../../libs
+targets:
+  native-tests:
+    type: executable
+    entry: main.cb
+  rtsl_llvm_bridge:
+    type: library-interface
+    entry: ../../native/llvm/interface.cb
+    native-library: ../../native/llvm/.build/librtsl_llvm.so

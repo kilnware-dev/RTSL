@@ -1,0 +1,6 @@
+struct Input { vec3 color; };
+uniform f32 brightness;
+#[stage : fragment]
+fn main(Input input) -> vec4 {
+    return vec4(input.color, brightness);
+}

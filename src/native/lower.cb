@@ -1,0 +1,325 @@
+include <std>;
+include <rtsl_ir>;
+include "contract.cb";
+
+import <std::string>;
+import <std::string_view>;
+import <std::error>;
+import <rtsl_ir>;
+import "contract.cb";
+
+// Word storage is independent of native Cinnabar class representation. The
+// prototype only accepts f32 scalars, f32 vectors and records of those types.
+class native_slot {
+    i32 offset;
+    i32 count;
+}
+
+meta const i32 slot_limit = 1024;
+meta const i32 storage_limit = 4096;
+
+fn width(ir_module& ir, i32 type) -> i32 {
+    ir_type& entry = ir.types[type];
+    if (entry.kind == type_kind::floating) {
+        return 1;
+    }
+    if (entry.kind == type_kind::vector && ir.types[entry.element].kind == type_kind::floating) {
+        return entry.width;
+    }
+    if (entry.kind == type_kind::record) {
+        i32 count = 0;
+        for (i32 index = 0; index < entry.field_count; ++index) {
+            i32 member = width(ir, ir.fields[entry.first_field + index].type);
+            if (member <= 0 || count > 64 - member) {
+                return -1;
+            }
+            count += member;
+        }
+        return count;
+    }
+    return -1;
+}
+
+fn member_offset(ir_module& ir, i32 type, i32 member) -> i32 {
+    ir_type& entry = ir.types[type];
+    if (entry.kind == type_kind::vector) {
+        return member;
+    }
+    i32 offset = 0;
+    for (i32 index = 0; index < member; ++index) {
+        offset += width(ir, ir.fields[entry.first_field + index].type);
+    }
+    return offset;
+}
+
+class llvm_text {
+    mut std::string& text;
+    bool failed;
+    i32 serial;
+
+    fn llvm_text(mut std::string& text) : this.text = text {}
+
+    fn append(mut this, std::string_view value) {
+        if (this.failed) {
+            return;
+        }
+        @this.text.append(value.data(), value.size()) ?? {
+            case void: yield;
+            default:
+                this.failed = true;
+                yield;
+        };
+    }
+
+    fn number(mut this, u32 value) {
+        if (value >= 10) {
+            @this.number(value / 10);
+        }
+        @this.text.push_back((char)(48 + value % 10)) ?? {
+            case void: yield;
+            default:
+                this.failed = true;
+                yield;
+        };
+    }
+
+    fn reg(mut this, i32 id) {
+        @this.append("%v");
+        @this.number((u32)id);
+    }
+
+    fn address(mut this, char* memory, i32 offset) -> i32 {
+        i32 result = this.serial++;
+        @this.append("  ");
+        @this.reg(result);
+        @this.append(" = getelementptr i32, ptr ");
+        @this.append(memory);
+        @this.append(", i64 ");
+        @this.number((u32)offset);
+        @this.append("\n");
+        return result;
+    }
+
+    fn load(mut this, char* memory, i32 offset) -> i32 {
+        i32 address = @this.address(memory, offset);
+        i32 result = this.serial++;
+        @this.append("  ");
+        @this.reg(result);
+        @this.append(" = load i32, ptr ");
+        @this.reg(address);
+        @this.append(", align 4\n");
+        return result;
+    }
+
+    fn store(mut this, char* memory, i32 offset, i32 value) {
+        i32 address = @this.address(memory, offset);
+        @this.append("  store i32 ");
+        @this.reg(value);
+        @this.append(", ptr ");
+        @this.reg(address);
+        @this.append(", align 4\n");
+    }
+
+    fn literal(mut this, i32 offset, u32 bits) {
+        i32 address = @this.address("%storage", offset);
+        @this.append("  store i32 ");
+        @this.number(bits);
+        @this.append(", ptr ");
+        @this.reg(address);
+        @this.append(", align 4\n");
+    }
+
+    fn copy(mut this, char* source, i32 from, char* target, i32 to, i32 count) {
+        for (i32 index = 0; index < count; ++index) {
+            i32 value = @this.load(source, from + index);
+            @this.store(target, to + index, value);
+        }
+    }
+
+    fn as_float(mut this, i32 offset) -> i32 {
+        i32 bits = @this.load("%storage", offset);
+        i32 result = this.serial++;
+        @this.append("  ");
+        @this.reg(result);
+        @this.append(" = bitcast i32 ");
+        @this.reg(bits);
+        @this.append(" to float\n");
+        return result;
+    }
+
+    fn arithmetic(mut this, char* operation, i32 left, i32 right, i32 output) {
+        i32 a = @this.as_float(left);
+        i32 b = -1;
+        if (right >= 0) {
+            b = @this.as_float(right);
+        }
+        i32 result = this.serial++;
+        @this.append("  ");
+        @this.reg(result);
+        @this.append(" = ");
+        @this.append(operation);
+        @this.append(" float ");
+        @this.reg(a);
+        if (b >= 0) {
+            @this.append(", ");
+            @this.reg(b);
+        }
+        @this.append("\n");
+        i32 bits = this.serial++;
+        @this.append("  ");
+        @this.reg(bits);
+        @this.append(" = bitcast float ");
+        @this.reg(result);
+        @this.append(" to i32\n");
+        @this.store("%storage", output, bits);
+    }
+}
+
+export class lowered_shader {
+    usize input_words;
+    usize output_words;
+}
+
+fn reserve_slot(mut i32& used, i32 count) -> native_slot | native_error {
+    if (count <= 0 || used > storage_limit - count) {
+        return native_error::unsupported;
+    }
+    native_slot slot;
+    slot.offset = used;
+    slot.count = count;
+    used += count;
+    return slot;
+}
+
+export fn lower_native(ir_module& ir,
+    i32 selected,
+    mut std::string& text)
+    -> lowered_shader | native_error {
+    ir_function& function = ir.functions[selected];
+    if (ir.uniforms.size() != 0 || function.parameter_count != 1 ||
+        function.local_count > slot_limit || function.instruction_count > slot_limit) {
+        return native_error::unsupported;
+    }
+    i32 input_count = width(ir, ir.locals[function.first_local].type);
+    i32 output_count = width(ir, function.result);
+    if (input_count <= 0 || input_count > 64 || output_count <= 0 || output_count > 64) {
+        return native_error::unsupported;
+    }
+    native_slot[slot_limit] locals;
+    native_slot[slot_limit] values;
+    i32 used = 0;
+    llvm_text writer(@text);
+    @writer.append("define void @rtsl_entry(ptr %input, ptr %output) {\nentry:\n  %storage = alloca i32, i64 4096, align 4\n");
+    for (i32 index = 0; index < function.local_count; ++index) {
+        i32 count = width(ir, ir.locals[function.first_local + index].type);
+        locals[index] = reserve_slot(@used, count) ?? {
+            case native_slot slot: yield slot;
+            default: return native_error::unsupported;
+        };
+        if (index == 0) {
+            @writer.copy("%input", 0, "%storage", locals[index].offset, count);
+        } else {
+            // Mirror declaration-time zero storage of the reference evaluator.
+            for (i32 lane = 0; lane < count; ++lane) {
+                @writer.literal(locals[index].offset + lane, 0);
+            }
+        }
+    }
+    for (i32 index = 0; index < function.instruction_count; ++index) {
+        i32 id = function.first_instruction + index;
+        ir_instruction& instruction = ir.instructions[id];
+        opcode operation = instruction.operation;
+        i32 count = width(ir, instruction.type);
+        i32 a = instruction.a - function.first_instruction;
+        i32 b = instruction.b - function.first_instruction;
+        if (operation == opcode::local_address) {
+            values[index] = locals[instruction.a - function.first_local];
+            continue;
+        }
+        if (operation == opcode::member_address) {
+            values[index].offset = values[a].offset + member_offset(ir, ir.instructions[instruction.a].type, instruction.b);
+            values[index].count = count;
+            continue;
+        }
+        if (operation == opcode::store) {
+            @writer.copy("%storage", values[b].offset, "%storage", values[a].offset, values[b].count);
+            continue;
+        }
+        if (operation == opcode::ret) {
+            // No control-flow or early returns in this acyclic proof.
+            if (index != function.instruction_count - 1) {
+                return native_error::unsupported;
+            }
+            @writer.copy("%storage", values[a].offset, "%output", 0, output_count);
+            @writer.append("  ret void\n}\n");
+            continue;
+        }
+        values[index] = reserve_slot(@used, count) ?? {
+            case native_slot slot: yield slot;
+            default: return native_error::unsupported;
+        };
+        i32 destination = values[index].offset;
+        if (operation == opcode::literal) {
+            if (count != 1 || ir.types[instruction.type].kind != type_kind::floating) {
+                return native_error::unsupported;
+            }
+            @writer.literal(destination, instruction.floating_bits);
+        } else if (operation == opcode::zero) {
+            for (i32 lane = 0; lane < count; ++lane) {
+                @writer.literal(destination + lane, 0);
+            }
+        } else if (operation == opcode::load) {
+            @writer.copy("%storage", values[a].offset, "%storage", destination, count);
+        } else if (operation == opcode::extract) {
+            i32 offset = member_offset(ir, ir.instructions[instruction.a].type, instruction.b);
+            @writer.copy("%storage", values[a].offset + offset, "%storage", destination, count);
+        } else if (operation == opcode::construct) {
+            i32[4] arguments = {instruction.a, instruction.b, instruction.c, instruction.d};
+            i32 filled = 0;
+            for (i32 argument = 0; argument < 4 && arguments[argument] >= 0; ++argument) {
+                native_slot source = values[arguments[argument] - function.first_instruction];
+                if (argument == 0 && instruction.b == -1 && source.count == 1) {
+                    for (i32 lane = 0; lane < count; ++lane) {
+                        @writer.copy("%storage", source.offset, "%storage", destination + lane, 1);
+                    }
+                    filled = count;
+                } else {
+                    @writer.copy("%storage", source.offset, "%storage", destination + filled, source.count);
+                    filled += source.count;
+                }
+            }
+            if (filled != count) {
+                return native_error::unsupported;
+            }
+        } else {
+            char* operation_name = nullptr;
+            if (operation == opcode::add) {
+                operation_name = "fadd";
+            } else if (operation == opcode::subtract) {
+                operation_name = "fsub";
+            } else if (operation == opcode::multiply) {
+                operation_name = "fmul";
+            } else if (operation == opcode::divide) {
+                operation_name = "fdiv";
+            } else if (operation == opcode::negate) {
+                operation_name = "fneg";
+            }
+            if (operation_name == nullptr || count != 1 || values[a].count != 1 ||
+                (operation != opcode::negate && values[b].count != 1)) {
+                return native_error::unsupported;
+            }
+            i32 rhs = -1;
+            if (operation != opcode::negate) {
+                rhs = values[b].offset;
+            }
+            @writer.arithmetic(operation_name, values[a].offset, rhs, destination);
+        }
+    }
+    if (writer.failed) {
+        return native_error::allocation_failure;
+    }
+    lowered_shader result;
+    result.input_words = (usize)input_count;
+    result.output_words = (usize)output_count;
+    return result;
+}

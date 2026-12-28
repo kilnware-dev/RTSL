@@ -1,0 +1,99 @@
+include <std>;
+include <rtsl_ir>;
+include <rtsl_llvm_bridge>;
+include "lower.cb";
+include "contract.cb";
+
+import <std::string>;
+import <std::string_view>;
+import <std::error>;
+import <rtsl_ir>;
+import <rtsl_llvm_bridge>;
+import "lower.cb";
+import "contract.cb";
+
+export enum class native_stage : u08 {
+    vertex,
+    fragment
+}
+
+export class compiled_shader {
+private:
+    mut void* handle;
+    usize inputs;
+    usize outputs;
+
+    fn compiled_shader(mut void* handle, usize inputs, usize outputs)
+        : this.handle = handle, this.inputs = inputs, this.outputs = outputs {}
+
+public:
+    fn ~compiled_shader() {
+        rtsl_llvm_destroy(this.handle);
+    }
+
+    fn input_words(this) -> usize { return this.inputs; }
+    fn output_words(this) -> usize { return this.outputs; }
+
+    fn invoke(this,
+        u32* input,
+        usize input_count,
+        mut u32* output,
+        usize output_count)
+        -> void | native_error {
+        if (input_count != this.inputs || output_count != this.outputs) {
+            return native_error::invalid_arguments;
+        }
+        if (rtsl_llvm_invoke(this.handle, input, input_count, output, output_count) != 0) {
+            return native_error::invalid_arguments;
+        }
+    }
+
+    fn compile(std::string_view artifact,
+        std::string_view entry,
+        native_stage stage)
+        -> compiled_shader | native_error {
+        if (artifact.empty() || artifact.size() > 1024 * 1024 || entry.empty()) {
+            return native_error::invalid_arguments;
+        }
+        ir_module ir;
+        identifier_table names;
+        read_ir(artifact, @ir, @names) ?? {
+            case void: yield;
+            case invalid_artifact: return native_error::invalid_artifact;
+            default: return native_error::allocation_failure;
+        };
+        shader_stage target = shader_stage::vertex;
+        if (stage == native_stage::fragment) {
+            target = shader_stage::fragment;
+        } else if (stage != native_stage::vertex) {
+            return native_error::invalid_arguments;
+        }
+        i32 selected = -1;
+        for (i32 index = 0; index < ir.functions.size(); ++index) {
+            if (ir.functions[index].stage == target && names.find(ir.functions[index].name) == entry) {
+                if (selected >= 0) {
+                    return native_error::invalid_artifact;
+                }
+                selected = index;
+            }
+        }
+        if (selected < 0) {
+            return native_error::invalid_arguments;
+        }
+        std::string text;
+        lowered_shader lowered = lower_native(ir, selected, @text) ?? {
+            case lowered_shader result: yield result;
+            case native_error error: return error;
+        };
+        i32 status = 0;
+        mut void* handle = rtsl_llvm_compile(text.data(),
+            text.size(),
+            lowered.input_words,
+            lowered.output_words,
+            &status);
+        if (status != 0 || handle == nullptr) {
+            return native_error::compilation_failure;
+        }
+        return compiled_shader(handle, lowered.input_words, lowered.output_words);
+    }
+}

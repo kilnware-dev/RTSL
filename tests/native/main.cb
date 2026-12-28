@@ -1,0 +1,141 @@
+include <std>;
+include <clib>;
+include <rtsl_native>;
+include <rtsl_llvm_bridge>;
+import <std::string>;
+import <std::string_view>;
+import <clib>;
+import <rtsl_native>;
+import <rtsl_llvm_bridge>;
+
+extern "C" fn fgetc(mut void* stream) -> i32;
+
+fn artifact_file(char* path) -> std::string | native_error {
+    mut void* file = clib::fopen(path, "rb");
+    if (file == nullptr) {
+        return native_error::invalid_artifact;
+    }
+    std::string result;
+    i32 byte = fgetc(file);
+    while (byte >= 0) {
+        @result.push_back((char)byte) ?? {
+            case void: yield;
+            default:
+                clib::fclose(file);
+                return native_error::allocation_failure;
+        };
+        byte = fgetc(file);
+    }
+    clib::fclose(file);
+    return $result;
+}
+
+fn exercise(std::string_view artifact) -> i32 {
+    compiled_shader vertex = compiled_shader::compile(artifact, "main", native_stage::vertex) ?? {
+        case compiled_shader value: yield $value;
+        case native_error error: return 10 + (i32)error;
+    };
+    compiled_shader fragment = compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        default: return 2;
+    };
+    if (vertex.input_words() != 6 || vertex.output_words() != 7 ||
+        fragment.input_words() != 7 || fragment.output_words() != 4) {
+        return 3;
+    }
+    u32[6] input = {0, 0x80000000, 0x3f800000, 0x3f000000, 0x3e800000, 0x3f800000};
+    u32[7] varied;
+    u32[4] pixel;
+    for (usize index = 0; index < 32; ++index) {
+        input[0] = (u32)index;
+        vertex.invoke(&input[0], 6, &varied[0], 7) ?? {
+            case void: yield;
+            default: return 4;
+        };
+        if (varied[0] != input[0] || varied[1] != input[1] || varied[2] != input[2] || varied[3] != 0x3f800000 ||
+            varied[4] != input[3] || varied[5] != input[4] || varied[6] != input[5]) {
+            return 5;
+        }
+        fragment.invoke(&varied[0], 7, &pixel[0], 4) ?? {
+            case void: yield;
+            default: return 6;
+        };
+        if (pixel[0] != input[3] || pixel[1] != input[4] || pixel[2] != input[5] || pixel[3] != 0x3f800000) {
+            return 7;
+        }
+    }
+    vertex.invoke(&input[0], 5, &varied[0], 7) ?? {
+        case native_error error:
+            if (error != native_error::invalid_arguments) { return 8; }
+            yield;
+        default: return 9;
+    };
+    return 0;
+}
+
+fn arithmetic(std::string_view artifact) -> i32 {
+    compiled_shader shader = compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        default: return 20;
+    };
+    u32[3] input = {0x3fc00000, 0x3f000000, 0x40000000};
+    u32[4] output;
+    for (usize index = 0; index < 8; ++index) {
+        shader.invoke(&input[0], 3, &output[0], 4) ?? {
+            case void: yield;
+            default: return 21;
+        };
+        // Independent expected binary32 values for 1.5+0.5, 1.5-0.5,
+        // 1.5*2.0 and 1.5/0.5. No interpreter is linked into this proof.
+        if (output[0] != 0x40000000 || output[1] != 0x3f800000 ||
+            output[2] != 0x40400000 || output[3] != 0x40400000) {
+            return 22;
+        }
+    }
+    return 0;
+}
+
+fn reject(std::string_view artifact, native_error expected) -> i32 {
+    compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
+        case native_error error:
+            if (error == expected) { return 0; }
+            return 30 + (i32)error;
+        default: return 39;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 5) { return 100; }
+    std::string artifact = artifact_file(argv[1]) ?? {
+        case std::string value: yield $value;
+        default: return 101;
+    };
+    std::string arithmetic_artifact = artifact_file(argv[2]) ?? {
+        case std::string value: yield $value;
+        default: return 101;
+    };
+    std::string uniform_artifact = artifact_file(argv[3]) ?? {
+        case std::string value: yield $value;
+        default: return 101;
+    };
+    std::string branch_artifact = artifact_file(argv[4]) ?? {
+        case std::string value: yield $value;
+        default: return 101;
+    };
+    u64 compiled = rtsl_llvm_test_compilations();
+    u64 destroyed = rtsl_llvm_test_destructions();
+    i32 result = exercise(std::string_view(artifact));
+    if (result != 0) { return result; }
+    result = arithmetic(std::string_view(arithmetic_artifact));
+    if (result != 0) { return result; }
+    result = reject(std::string_view(uniform_artifact), native_error::unsupported);
+    if (result != 0) { return result; }
+    result = reject(std::string_view(branch_artifact), native_error::unsupported);
+    if (result != 0) { return result; }
+    result = reject("RTSL-IR 2\nend\n", native_error::invalid_artifact);
+    if (result != 0) { return result; }
+    if (rtsl_llvm_test_compilations() != compiled + 3 || rtsl_llvm_test_destructions() != destroyed + 3) {
+        return 102;
+    }
+    return 0;
+}

@@ -1,0 +1,31 @@
+RTSL native LLVM stage proof (WIP, reconstructed after cloud reset)
+
+This isolated milestone is not the production software renderer. It uses
+canonical rtsl_ir reader and verifier; only a bounded straight-line float
+subset is supported, sufficient for both stages of the current Rutile triangle.
+Other stage features, uniforms, branches, helpers, matrices and resource access
+are rejected; no interpreter fallback occurs. Shader data is flattened into
+u32 binary32 words independent of native host class layouts. The private
+LLVM22 bridge eagerly materializes one entry at creation and owns it until
+compiled_shader destruction. LLVM and native raw handles remain private.
+
+Build native/llvm with CMake and LLVM22 as an explicit toolchain dependency.
+The tests/native/cinnabar.yaml project links the actual shared library at
+native/llvm/.build/librtsl_llvm.so. Build RTSL rtslc normally; build this
+optional test project, generate triangle, arithmetic, unsupported-uniform and
+unsupported-branch artifacts from tests/native fixtures, then pass the four
+artifacts to native-tests. Run bridge_checks.py on the built shared bridge too.
+
+A previous ephemeral cloud checkout ran the native triangle and arithmetic
+witnesses successfully and rejected unsupported uniform, branch and malformed
+artifact, with exact compile/destruction counters. Cloud reset destroyed that
+checkout before a commit was made. This reconstructed WIP tree must be rebuilt
+and retested; no claim that its exact bytes have been verified yet. Production
+Rutile, source-map compatibility, Windows packaging remain untouched.
+
+A compiler issue observed in the previous proof: relocating a heap-backed
+std::string member into another object triggered a double free in the tested
+Crucible checkpoint. Use caller-owned std::string with explicit mutable borrow
+for native text generation; this avoids the unnecessary member relocation.
+No compiler changes are made here. Reproduction and independent base revision
+validation are tracked separately.

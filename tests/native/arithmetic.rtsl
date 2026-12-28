@@ -1,0 +1,6 @@
+struct Input { vec3 color; };
+#[stage : fragment]
+fn main(Input input) -> vec4 {
+    return vec4(input.color.x + input.color.y, input.color.x - input.color.y,
+        input.color.x * input.color.z, input.color.x / input.color.y);
+}

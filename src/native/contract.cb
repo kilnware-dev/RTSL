@@ -1,0 +1,7 @@
+export enum class native_error : u08 {
+    invalid_artifact,
+    unsupported,
+    allocation_failure,
+    compilation_failure,
+    invalid_arguments
+}
