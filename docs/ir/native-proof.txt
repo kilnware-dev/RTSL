@@ -1,4 +1,4 @@
-RTSL native LLVM stage proof (WIP, reconstructed after cloud reset)
+RTSL native LLVM stage proof
 
 This isolated milestone is not the production software renderer. It uses
 canonical rtsl_ir reader and verifier; only a bounded straight-line float
@@ -9,23 +9,64 @@ u32 binary32 words independent of native host class layouts. The private
 LLVM22 bridge eagerly materializes one entry at creation and owns it until
 compiled_shader destruction. LLVM and native raw handles remain private.
 
-Build native/llvm with CMake and LLVM22 as an explicit toolchain dependency.
+The native bridge checks LLVM module structure, pointer provenance, fixed
+word-offset bounds, initialized storage before load, full output writes,
+float arithmetic without fast-math, and rejects calls and external declarations.
+The provider accepts canonical RTSL artifacts only, not public LLVM text.
+Current limits: 1 MiB input artifact, 1024 locals/instructions, 4096 scratch
+words and 64 words per input/output. Unsupported work fails, never falls back.
+
+Build native/llvm with CMake and LLVM22 as an explicit toolchain dependency:
+  cmake -S native/llvm -B native/llvm/.build -DLLVM_DIR=<LLVM22 config directory>
+  cmake --build native/llvm/.build
 The tests/native/cinnabar.yaml project links the actual shared library at
-native/llvm/.build/librtsl_llvm.so. Build RTSL rtslc normally; build this
-optional test project, generate triangle, arithmetic, unsupported-uniform and
-unsupported-branch artifacts from tests/native fixtures, then pass the four
-artifacts to native-tests. Run bridge_checks.py on the built shared bridge too.
+native/llvm/.build/librtsl_llvm.so; include that directory and the LLVM shared
+library directory in LD_LIBRARY_PATH when running the native witness on Linux.
+Build RTSL rtslc normally; then from tests/native:
+  crucible --batch build cinnabar.yaml native-tests
+  for s in triangle arithmetic unsupported-uniform unsupported-branch; do
+      ../../.build/debug/rtslc "$s.rtsl" -o ".build/$s.rtslir"
+  done
+  .build/debug/native-tests .build/triangle.rtslir .build/arithmetic.rtslir \
+      .build/unsupported-uniform.rtslir .build/unsupported-branch.rtslir
+  python3 bridge_checks.py ../../native/llvm/.build/librtsl_llvm.so
 
-A previous ephemeral cloud checkout ran the native triangle and arithmetic
-witnesses successfully and rejected unsupported uniform, branch and malformed
-artifact, with exact compile/destruction counters. Cloud reset destroyed that
-checkout before a commit was made. This reconstructed WIP tree must be rebuilt
-and retested; no claim that its exact bytes have been verified yet. Production
-Rutile, source-map compatibility, Windows packaging remain untouched.
+Linux verification: rebuilt after cloud reset with LLVM22.1.8 and Crucible
+69aad2cd8b14c045294be332669644f06d6c05ae (local checkpoint on published
+3331311b03043415bc03e109133392518f67a4f0). Native witnesses pass, including
+actual triangle vertex/fragment over 32 varied inputs, four scalar f32
+operations with independently computed binary32 expected values, malformed
+artifact, unsupported uniform and branch, exact invoke counts, and exactly
+three successful eager compilations and three destructions. Private bridge
+validation tests pass, as do the existing IR verifier, interface-layout,
+binary32, compiler CLI, LSP and RTSD1 source-map integration tests.
+No claim of production raster parity or replacement, complete shader language
+support, native GPU/Vulkan debugging, Windows packaging, or VSIX integration.
+The source-map artifact remains evaluator-independent.
 
-A compiler issue observed in the previous proof: relocating a heap-backed
-std::string member into another object triggered a double free in the tested
-Crucible checkpoint. Use caller-owned std::string with explicit mutable borrow
-for native text generation; this avoids the unnecessary member relocation.
-No compiler changes are made here. Reproduction and independent base revision
-validation are tracked separately.
+Known separate Crucible defect: relocating an owning string member produced a
+heap double-free on two tested compiler builds, most recently the local
+checkpoint 69aad2c above. Minimal independent witness (does not need LLVM):
+
+  include <std>;
+  import <std::string>;
+  import <std::string_view>;
+  class holder { std::string text; }
+  fn main(i32 argc, char** argv) -> i32 {
+      holder writer;
+      @writer.text.assign("a long string stored in heap memory", 35) ?? {
+          case void: yield;
+          default: return 1;
+      };
+      std::string result = $writer.text;
+      if (!std::string_view(result).equals(std::string_view("a long string stored in heap memory"))) { return 2; }
+      return 0;
+  }
+
+Build succeeds, then glibc reports "free(): double free detected in tcache 2"
+and process exits 134 (SIGABRT). Original failure was corrupted generated LLVM
+text after member relocation. The current native lowerer deliberately uses a
+caller-owned std::string through an explicit mutable reference, kept live for
+parse and compilation, instead of moving a member. No compiler fix is included;
+clean main and the exact published checkpoint binaries were not rebuilt solely
+for this reproduction after the cloud reset.
