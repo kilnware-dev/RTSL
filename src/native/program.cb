@@ -65,6 +65,10 @@ public:
             error = native_execution_error::unavailable_value;
         } else if (status == 6) {
             error = native_execution_error::unavailable_uniform;
+        } else if (status == 7) {
+            error = native_execution_error::signed_overflow;
+        } else if (status == 8) {
+            error = native_execution_error::integer_divide_by_zero;
         } else {
             return native_error::compilation_failure;
         }

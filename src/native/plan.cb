@@ -173,6 +173,8 @@ export fn make_plan(ir_module& ir,
                     literal = instruction.floating_bits;
                 } else if (kind == type_kind::boolean) {
                     if (instruction.boolean_value) { literal = 1; }
+                } else if (kind == type_kind::signed_integer) {
+                    literal = (u32)instruction.integer_value;
                 } else {
                     return native_error::unsupported;
                 }

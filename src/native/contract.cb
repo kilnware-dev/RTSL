@@ -10,7 +10,9 @@ export enum class native_error : u08 {
 export enum class native_execution_error : u08 {
     budget_exhausted,
     unavailable_value,
-    unavailable_uniform
+    unavailable_uniform,
+    signed_overflow,
+    integer_divide_by_zero
 }
 
 export class native_execution_failure {

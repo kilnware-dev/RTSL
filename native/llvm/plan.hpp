@@ -18,7 +18,9 @@ enum class Status : uint32_t {
     unsupported,
     budget_exhausted,
     unavailable_value,
-    unavailable_uniform
+    unavailable_uniform,
+    signed_overflow,
+    integer_divide_by_zero
 };
 // build_plan independently validates all transient plan rows before codegen.
 std::unique_ptr<llvm::Module> build_plan(const uint32_t* words, size_t count,

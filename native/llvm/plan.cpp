@@ -30,6 +30,7 @@ struct TypeRow {
     uint32_t kind, width, element, first, fields;
     uint32_t words{};
     bool float_boundary{};
+    bool input_boundary{};
     bool supported{};
 };
 struct Slot {
@@ -74,6 +75,16 @@ struct Plan {
     bool floats(uint32_t type) const {
         return type_id(type) && (types[type].kind == t_f32 ||
             (types[type].kind == t_vector && types[types[type].element].kind == t_f32));
+    }
+    uint32_t numeric_kind(uint32_t type) const {
+        if (!type_id(type)) { return t_void; }
+        const auto& t = types[type];
+        return t.kind == t_vector ? types[t.element].kind : t.kind;
+    }
+    bool numeric(uint32_t type) const {
+        auto kind = numeric_kind(type);
+        return (kind == t_f32 || kind == t_i32 || kind == t_u32) &&
+            (scalar(type) || types[type].kind == t_vector);
     }
     bool reserve(Frame& f, uint32_t type, Slot& slot) {
         if (!supported(type) || types[type].words == 0 || types[type].words > word_limit - f.storage) { return false; }
@@ -120,14 +131,17 @@ struct Plan {
             if (i < 5) {
                 if (t.kind != t_void + i || t.width != 0 || t.element != none || t.fields != 0) { return false; }
                 t.words = i == 0 ? 0 : 1;
-                t.supported = t.kind == t_bool || t.kind == t_f32;
+                t.supported = t.kind != t_void;
                 t.float_boundary = t.kind == t_f32;
+                t.input_boundary = t.kind == t_f32 || t.kind == t_i32 || t.kind == t_u32;
             } else if (t.kind == t_vector || t.kind == t_matrix) {
                 if (!scalar(t.element) || t.fields != 0 || t.width < 2 || t.width > 4) { return false; }
                 if (t.kind == t_matrix && (types[t.element].kind != t_f32 || t.width != 4)) { return false; }
                 t.words = t.kind == t_matrix ? 16 : t.width;
-                t.supported = types[t.element].kind == t_f32;
-                t.float_boundary = t.kind == t_vector && t.supported;
+                uint32_t element_kind = types[t.element].kind;
+                t.supported = element_kind == t_f32 || element_kind == t_i32 || element_kind == t_u32;
+                t.float_boundary = t.kind == t_vector && element_kind == t_f32;
+                t.input_boundary = t.kind == t_vector && t.supported;
             } else if (t.kind == t_record) {
                 if (t.element != none || t.width != 0 || !within(t.first, t.fields, fields.size())) { return false; }
             } else { return false; }
@@ -139,12 +153,14 @@ struct Plan {
             if (t.kind != t_record) { continue; }
             t.supported = true;
             t.float_boundary = true;
+            t.input_boundary = true;
             for (uint32_t i = 0; i < t.fields; ++i) {
                 const auto& field = types[fields[t.first + i]];
                 if (field.words > boundary_limit - t.words) { return false; }
                 t.words += field.words;
                 t.supported &= field.supported;
                 t.float_boundary &= field.float_boundary;
+                t.input_boundary &= field.input_boundary;
             }
         }
         frames.resize(words[5]);
@@ -186,7 +202,7 @@ struct Plan {
             }
         }
         const auto& stage = frames.back();
-        if (types[stage.locals.front().type].kind != t_record || !types[stage.locals.front().type].float_boundary ||
+        if (types[stage.locals.front().type].kind != t_record || !types[stage.locals.front().type].input_boundary ||
             !types[stage.result].float_boundary) { return false; }
         if ((stage.stage == 301 && types[stage.result].kind != t_record) ||
             (stage.stage == 302 && (types[stage.result].kind != t_vector || types[stage.result].width != 4))) { return false; }
@@ -294,7 +310,7 @@ struct Plan {
                     break;
                 }
                 case literal:
-                    if (!no_args() || !((t.kind == t_bool && i.literal_word <= 1) ||
+                    if (!no_args() || !((t.kind == t_bool && i.literal_word <= 1) || t.kind == t_i32 ||
                         (t.kind == t_f32 && (i.literal_word & 0x7f800000) != 0x7f800000))) { return false; }
                     break;
                 case zero:
@@ -313,7 +329,7 @@ struct Plan {
                     break;
                 }
                 case construct: {
-                    if (t.kind != t_vector || types[t.element].kind != t_f32) { return false; }
+                    if (t.kind != t_vector || !numeric(i.type)) { return false; }
                     uint32_t filled = 0;
                     bool ended = false;
                     for (auto id : {i.a, i.b, i.c, i.d}) {
@@ -327,14 +343,15 @@ struct Plan {
                     break;
                 }
                 case negate:
-                    if (!one() || !a_value || !floats(i.type) || at(i.a).type != i.type) { return false; }
+                    if (!one() || !a_value || !numeric(i.type) || at(i.a).type != i.type) { return false; }
                     break;
                 case logical_not:
                     if (!one() || !a_value || t.kind != t_bool || at(i.a).type != i.type) { return false; }
                     break;
                 case equal: case not_equal: case less: case less_equal: case greater: case greater_equal:
                     if (!no_tail() || !a_value || !b_value || t.kind != t_bool || at(i.a).type != at(i.b).type ||
-                        !(types[at(i.a).type].kind == t_f32 ||
+                        !(types[at(i.a).type].kind == t_f32 || types[at(i.a).type].kind == t_i32 ||
+                        types[at(i.a).type].kind == t_u32 ||
                         (types[at(i.a).type].kind == t_bool && (i.op == equal || i.op == not_equal)))) { return false; }
                     break;
                 case dot:
@@ -342,7 +359,7 @@ struct Plan {
                         types[at(i.a).type].kind != t_vector || !floats(at(i.a).type)) { return false; }
                     break;
                 case add: case subtract: case multiply: case divide: case maximum: {
-                    if (!no_tail() || !a_value || !b_value || !floats(i.type)) { return false; }
+                    if (!no_tail() || !a_value || !b_value || !numeric(i.type)) { return false; }
                     const auto& a = types[at(i.a).type];
                     const auto& b = types[at(i.b).type];
                     if (i.op == multiply && a.kind == t_matrix && b.kind == t_vector &&
@@ -406,6 +423,20 @@ class Generator {
         if (p.types[a.type].kind == t_bool) {
             return op == equal ? b.CreateICmpEQ(bits(a.offset), bits(d.offset)) : b.CreateICmpNE(bits(a.offset), bits(d.offset));
         }
+        uint32_t kind = p.types[a.type].kind;
+        if (kind == t_i32 || kind == t_u32) {
+            auto* left = bits(a.offset);
+            auto* right = bits(d.offset);
+            bool sign = kind == t_i32;
+            switch (op) {
+                case equal: return b.CreateICmpEQ(left, right);
+                case not_equal: return b.CreateICmpNE(left, right);
+                case less: return sign ? b.CreateICmpSLT(left, right) : b.CreateICmpULT(left, right);
+                case less_equal: return sign ? b.CreateICmpSLE(left, right) : b.CreateICmpULE(left, right);
+                case greater: return sign ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
+                default: return sign ? b.CreateICmpSGE(left, right) : b.CreateICmpUGE(left, right);
+            }
+        }
         auto* left = f32(a.offset);
         auto* right = f32(d.offset);
         switch (op) {
@@ -428,6 +459,45 @@ class Generator {
             default: return b.CreateFDiv(left, right);
         }
     }
+    // Signed arithmetic is widened to i64 before every potentially
+    // overflowing operation. The entire i32×i32 product fits in i64;
+    // min/-1 is representable in i64 and fails the final i32 range check.
+    // Unsigned arithmetic is exactly modulo 2^32, with no poison flags.
+    llvm::Value* integer_arithmetic(uint32_t op, uint32_t kind, uint32_t a, uint32_t d, uint32_t pc) {
+        auto* left = bits(a);
+        llvm::Value* right = op == negate ? word(0) : bits(d);
+        if (op == divide) {
+            guard(b.CreateICmpNE(right, word(0)), Status::integer_divide_by_zero, pc);
+        }
+        if (op == maximum) {
+            auto* condition = kind == t_i32 ? b.CreateICmpSLT(left, right) : b.CreateICmpULT(left, right);
+            return b.CreateSelect(condition, right, left);
+        }
+        if (kind == t_u32) {
+            switch (op) {
+                case add: return b.CreateAdd(left, right);
+                case subtract: return b.CreateSub(left, right);
+                case multiply: return b.CreateMul(left, right);
+                case negate: return b.CreateSub(word(0), left);
+                default: return b.CreateUDiv(left, right);
+            }
+        }
+        auto* x = b.CreateSExt(left, b.getInt64Ty());
+        auto* y = b.CreateSExt(right, b.getInt64Ty());
+        llvm::Value* result;
+        switch (op) {
+            case add: result = b.CreateAdd(x, y); break;
+            case subtract: result = b.CreateSub(x, y); break;
+            case multiply: result = b.CreateMul(x, y); break;
+            case negate: result = b.CreateSub(b.getInt64(0), x); break;
+            default: result = b.CreateSDiv(x, y); break;
+        }
+        auto* above_min = b.CreateICmpSGE(result, b.getInt64(static_cast<uint64_t>(INT32_MIN)));
+        auto* below_max = b.CreateICmpSLE(result, b.getInt64(INT32_MAX));
+        guard(b.CreateAnd(above_min, below_max), Status::signed_overflow, pc);
+        return b.CreateTrunc(result, b.getInt32Ty());
+    }
+
     void instruction(uint32_t pc) {
         b.SetInsertPoint(pcs[pc]);
         auto* remaining = b.CreateLoad(b.getInt32Ty(), fuel);
@@ -538,7 +608,11 @@ class Generator {
             }
             case negate: {
                 const auto& left = a();
-                for (uint32_t j = 0; j < out.words; ++j) { f32(out.offset + j, arithmetic(i.op, left.offset + j, 0)); }
+                uint32_t kind = p.numeric_kind(i.type);
+                for (uint32_t j = 0; j < out.words; ++j) {
+                    if (kind == t_f32) { f32(out.offset + j, arithmetic(i.op, left.offset + j, 0)); }
+                    else { bits(out.offset + j, integer_arithmetic(i.op, kind, left.offset + j, 0, pc)); }
+                }
                 break;
             }
             default: {
@@ -556,7 +630,10 @@ class Generator {
                     for (uint32_t j = 0; j < out.words; ++j) {
                         uint32_t x = left.offset + (left.words == 1 ? 0 : j);
                         uint32_t y = right.offset + (right.words == 1 ? 0 : j);
-                        if (i.op == maximum) {
+                        uint32_t kind = p.numeric_kind(i.type);
+                        if (kind != t_f32) {
+                            bits(out.offset + j, integer_arithmetic(i.op, kind, x, y, pc));
+                        } else if (i.op == maximum) {
                             bits(out.offset + j, b.CreateSelect(b.CreateFCmpOLT(f32(x), f32(y)), bits(y), bits(x)));
                         } else { f32(out.offset + j, arithmetic(i.op, x, y)); }
                     }

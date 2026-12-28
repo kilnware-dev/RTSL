@@ -1,0 +1,28 @@
+RTSL native checked integer arithmetic, unbuilt WIP
+===================================================
+
+Parent exact verified helper checkpoint: f5ceadbd9aef44ab83261b27bd9f234c205721fd.
+This recovery-safe checkpoint restores the authored scoped integer source
+patch after the cloud reset. It is not yet built or executed. Before edits,
+the actual rtslc accepted signed/unsigned scalar and vec<2,i32>/vec<2,u32>
+record inputs; an independent unchanged Rutile interpreter scratch probe
+read the emitted canonical artifact and returned four 1.0 words for
+signed add, unsigned max+1 wrap, signed vector multiply and unsigned vector
+divide. Another actual source inventory compiled signed/unsigned
+negation, arithmetic, vector splats, maximum and comparisons. Those were
+pre-edit confirmation of existing semantics, not native verification.
+
+Approved B scope: canonical i32/u32 scalar/vector fields in optional
+proof stage INPUT word boundary only; bool input and integer stage output
+remain rejected, production Rutile unchanged. Existing signed literal
+payloads map to raw words; no unsigned literal or convert parser/lang
+change. Native scalar/vector signed add/sub/mul/negate use widened i64,
+division zero checks before i64 sdiv (min/-1 safe at i64, then checked
+i32 range); unsigned modulo add/sub/mul/negate, guarded udiv, exact
+signed/unsigned predicates and max. No nsw/nuw/exact flags. Failure status
+adds signed_overflow and integer_divide_by_zero, retaining existing
+function/PC/fuel and transactional result output. Lane order is the
+original reference order. No checked integer renderer integration.
+The source is unbuilt, and the planned hostile/arithmetic fixtures and
+full regressions still need to be added and run. Shared LLVM/Crucible
+rebuild only after staged source/tests ready, no active ref until review.
