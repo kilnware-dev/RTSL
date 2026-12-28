@@ -45,24 +45,20 @@ fn check_stage(mut lowering_context& context, i32 id) {
         diagnose(@context, "shader stage requires a record parameter");
         return;
     }
-    if (function.stage == shader_stage::vertex) {
-        if (context.vertex >= 0) {
-            diagnose(@context, "duplicate vertex stage");
-        } else if (has_position(context, input) || !has_position(context, function.result)) {
-            diagnose(@context, "vertex input must be ordinary and result must derive from Position");
-        } else {
-            context.vertex = id;
+    for (i32 previous = 0; previous < id; ++previous) {
+        ir_function& prior = context.ir.functions[previous];
+        if (prior.name == function.name && prior.stage == function.stage) {
+            diagnose(@context, "duplicate named shader stage");
+            return;
         }
+    }
+    if (function.stage == shader_stage::vertex) {
+        if (has_position(context, input) || !has_position(context, function.result))
+            diagnose(@context, "vertex input must be ordinary and result must derive from Position");
     } else if (function.stage == shader_stage::fragment) {
         ir_type& result = context.ir.types[function.result];
-        if (context.fragment >= 0) {
-            diagnose(@context, "duplicate fragment stage");
-        } else if (result.kind != type_kind::vector || result.width != 4
-            || result.element != context.primitives.floating) {
-            diagnose(@context, "fragment result must be vec4");
-        } else {
-            context.fragment = id;
-        }
+        if (result.kind != type_kind::vector || result.width != 4 ||
+            result.element != context.primitives.floating) diagnose(@context, "fragment result must be vec4");
     }
 }
 

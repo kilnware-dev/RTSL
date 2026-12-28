@@ -1,6 +1,8 @@
 include "../core/typed_pool.cb";
+include "../core/identifier_table.cb";
 
 import "../core/typed_pool.cb";
+import "../core/identifier_table.cb";
 
 export enum class type_kind : u08 {
     void_type,
@@ -116,6 +118,8 @@ export class ir_instruction {
     i32 d;
     // Typed payload for a floating literal, independent of source spelling.
     u32 floating_bits;
+    i32 integer_value;
+    bool boolean_value;
 }
 
 export class ir_interface {
@@ -131,11 +135,11 @@ export class ir_attribute {
     attribute_owner owner_kind;
     i32 owner;
     i32 key;
-    i32 value_first;
-    i32 value_count;
+    i32 value; // interned exact spelling; zero means absent
 }
 
 export class ir_module {
+    identifier_table attribute_values;
     typed_pool<ir_type> types;
     typed_pool<ir_field> fields;
     typed_pool<ir_uniform> uniforms;

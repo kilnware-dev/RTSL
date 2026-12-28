@@ -18,16 +18,18 @@ import "../../core/diagnostic.cb";
 
 fn precedence(token_kind kind) -> i32 {
     switch (kind) {
+        case token_kind::punc_pipepipe: return 1;
+        case token_kind::punc_ampersandampersand: return 2;
         case token_kind::punc_equalequal: fallthrough;
-        case token_kind::punc_exclamationequal: return 1;
+        case token_kind::punc_exclamationequal: return 3;
         case token_kind::punc_lchevron: fallthrough;
         case token_kind::punc_rchevron: fallthrough;
         case token_kind::punc_lchevron_equal: fallthrough;
-        case token_kind::punc_rchevron_equal: return 2;
+        case token_kind::punc_rchevron_equal: return 4;
         case token_kind::punc_plus: fallthrough;
-        case token_kind::punc_minus: return 3;
+        case token_kind::punc_minus: return 5;
         case token_kind::punc_star: fallthrough;
-        case token_kind::punc_slash: return 4;
+        case token_kind::punc_slash: return 6;
         default: return 0;
     }
 }

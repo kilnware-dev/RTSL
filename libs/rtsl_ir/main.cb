@@ -1,0 +1,14 @@
+// Internal linked-IR source provider shared by linked-artifact consumers.
+include "../../src/core/identifier_table.cb";
+include "../../src/ir/module.cb";
+include "../../src/ir/read.cb";
+include "../../src/ir/verify.cb";
+include "../../src/core/typed_pool.cb";
+
+module rtsl_ir {
+    import "../../src/core/identifier_table.cb";
+    import "../../src/ir/module.cb";
+    import "../../src/ir/read.cb";
+    import "../../src/ir/verify.cb";
+    import "../../src/core/typed_pool.cb";
+}

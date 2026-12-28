@@ -45,8 +45,8 @@ fn main(i32 argc, char** argv) -> i32 {
     ir.functions[0].result = 2;
     ir.functions[0].instruction_count = 5;
 
-    emit(@ir, opcode::literal, 2, 0, -1, -1, -1);
-    emit(@ir, opcode::literal, 2, 1, -1, -1, -1);
+    emit(@ir, opcode::literal, 2, -1, -1, -1, -1);
+    emit(@ir, opcode::literal, 2, -1, -1, -1, -1);
     emit(@ir, opcode::construct, vector, 0, 1, -1, -1);
     emit(@ir, opcode::add, 2, 0, 1, -1, -1);
     emit(@ir, opcode::ret, 0, 3, -1, -1, -1);
@@ -130,7 +130,7 @@ fn main(i32 argc, char** argv) -> i32 {
     floating.functions[0].previous_overload = -1;
     floating.functions[0].result = 4;
     floating.functions[0].instruction_count = 2;
-    emit(@floating, opcode::literal, 4, 0, -1, -1, -1);
+    emit(@floating, opcode::literal, 4, -1, -1, -1, -1);
     emit(@floating, opcode::ret, 0, 0, -1, -1, -1);
     floating.instructions[0].floating_bits = 0x80000000;
     if (!verify_ir(floating)) return 21; // negative zero is finite

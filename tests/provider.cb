@@ -1,0 +1,12 @@
+include <std>;
+import <std::string_view>;
+include <rtsl_ir>;
+import <rtsl_ir>;
+fn main(i32 argc, char** argv) -> i32 {
+    ir_module ir;
+    identifier_table names;
+    read_ir(std::string_view("RTSL-IR 2\nend\n"), @ir, @names) ?? {
+        case void: return 1;
+        default failure: return 0;
+    };
+}

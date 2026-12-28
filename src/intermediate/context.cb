@@ -62,12 +62,10 @@ export class lowering_context {
     i32 current_function;
     i32 current_node;
     usize expression_depth;
-    i32 vertex;
-    i32 fragment;
 
     fn lowering_context(source_file& source, syntax_tree& syntax, native_types& natives)
         : this.source = source, this.syntax = syntax, this.natives = natives,
-          this.current_function = -1, this.vertex = -1, this.fragment = -1 {}
+          this.current_function = -1 {}
 }
 
 export fn diagnose(mut lowering_context& context, char* message) {

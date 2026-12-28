@@ -31,6 +31,7 @@ fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value 
     token& literal = context.source.tokens[token_index];
     i32 type = context.primitives.boolean;
     u32 floating_bits = 0;
+    i32 magnitude = 0;
     switch (literal.kind) {
         case token_kind::floating: {
             type = context.primitives.floating;
@@ -48,7 +49,6 @@ fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value 
         case token_kind::integer: {
             type = context.primitives.signed_integer;
             std::string_view spelling = context.source.spelling(token_index);
-            i32 magnitude = 0;
             for (usize index = 0; index < spelling.size(); ++index) {
                 i32 digit = (i32)(u08)spelling.data()[index] - 48;
                 if (magnitude > (i32::max - digit) / 10) {
@@ -61,9 +61,12 @@ fn lower_literal(mut lowering_context& context, i32 token_index) -> typed_value 
         }
         default: break;
     }
-    i32 value = append_instruction(@context, opcode::literal, type, token_index, -1, -1, -1);
-    if (value >= 0 && type == context.primitives.floating)
+    i32 value = append_instruction(@context, opcode::literal, type, -1, -1, -1, -1);
+    if (value >= 0) {
         context.ir.instructions[value].floating_bits = floating_bits;
+        context.ir.instructions[value].integer_value = magnitude;
+        context.ir.instructions[value].boolean_value = literal.kind == token_kind::kw_true;
+    }
     return typed_value(type, value, false);
 }
 
@@ -160,6 +163,33 @@ export fn lower_expression(mut lowering_context& context, i32 node) -> typed_val
     return result;
 }
 
+// Short-circuit boolean operations retain their actual evaluation order.
+// The anonymous local transports a value across structured branches.
+fn lower_logical(mut lowering_context& context, syntax_node& syntax, typed_value left) -> typed_value {
+    i32 boolean = context.primitives.boolean;
+    if (left.type != boolean) {
+        diagnose(@context, "logical operand must be bool");
+        return typed_value();
+    }
+    i32 local = @context.ir.locals.append();
+    context.ir.locals[local].type = boolean;
+    i32 address = append_instruction(@context, opcode::local_address, boolean, local, -1, -1, -1);
+    append_instruction(@context, opcode::store, context.primitives.void_type, address, left.value, -1, -1);
+    i32 condition = left.value;
+    if (syntax.operation == token_kind::punc_pipepipe)
+        condition = append_instruction(@context, opcode::logical_not, boolean, condition, -1, -1, -1);
+    i32 branch = append_instruction(@context, opcode::branch_false, context.primitives.void_type, condition, -1, -1, -1);
+    typed_value right = load_value(@context, lower_expression(@context, syntax.second));
+    if (right.type != boolean) {
+        diagnose(@context, "logical operand must be bool");
+        return typed_value();
+    }
+    append_instruction(@context, opcode::store, context.primitives.void_type, address, right.value, -1, -1);
+    context.ir.instructions[branch].b = context.ir.instructions.size();
+    i32 value = append_instruction(@context, opcode::load, boolean, address, -1, -1, -1);
+    return typed_value(boolean, value, false);
+}
+
 fn lower_expression_node(mut lowering_context& context, i32 node) -> typed_value {
     syntax_node& syntax = context.syntax.nodes[node];
     switch (syntax.kind) {
@@ -178,6 +208,8 @@ fn lower_expression_node(mut lowering_context& context, i32 node) -> typed_value
         }
         case syntax_kind::binary: {
             typed_value left = load_value(@context, lower_expression(@context, syntax.first));
+            if (syntax.operation == token_kind::punc_pipepipe || syntax.operation == token_kind::punc_ampersandampersand)
+                return lower_logical(@context, syntax, left);
             typed_value right = load_value(@context, lower_expression(@context, syntax.second));
             context.current_node = node;
             return lower_binary(@context, syntax.operation, left, right);

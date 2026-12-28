@@ -3,6 +3,9 @@ include <std>;
 
 import "typed_pool.cb";
 import <std::string_view>;
+import <std::error>;
+include <clib>;
+import <clib>;
 
 template<typename value_t>
 class trie_node {
@@ -28,19 +31,23 @@ class trie_match {
 export template<typename value_t>
 class trie {
   public:
-    fn trie() {
-        @this.nodes.append();
-        @this.edges.append();
+    fn insert(mut this, std::string_view key, value_t value) {
+        @this.try_insert(key, value) ?? {
+            case void: yield;
+            default: clib::abort(); yield;
+        };
     }
 
-    fn insert(mut this, std::string_view key, value_t value) {
+    fn try_insert(mut this, std::string_view key, value_t value) ! std::allocation_failure | std::overflow {
+        if (this.nodes.size() == 0) discard @this.nodes.try_append();
+        if (this.edges.size() == 0) discard @this.edges.try_append();
         i32 node = 0;
         for (usize index = 0; index < key.size(); ++index) {
             u08 character = (u08)key.data()[index];
             i32 child = this.find_child(node, character);
             if (child == 0) {
-                child = @this.nodes.append();
-                i32 edge = @this.edges.append();
+                child = @this.nodes.try_append();
+                i32 edge = @this.edges.try_append();
                 this.edges[edge].character = character;
                 this.edges[edge].target = child;
                 this.edges[edge].next = this.nodes[node].first_edge;
@@ -54,6 +61,7 @@ class trie {
 
     fn lookup_longest(this, std::string_view input) -> trie_match<value_t> {
         trie_match<value_t> best;
+        if (this.nodes.size() == 0) return best;
         i32 node = 0;
         for (usize index = 0; index < input.size(); ++index) {
             node = this.find_child(node, (u08)input.data()[index]);

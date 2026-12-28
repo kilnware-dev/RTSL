@@ -34,18 +34,19 @@ class arena_allocator {
         @this.reset();
     }
 
-    fn append(mut this) -> mut element_t& {
+    fn try_append(mut this) -> mut element_t& ! std::allocation_failure | std::overflow {
         usize offset = this.length % arena_block_size;
         if (offset == 0) {
-            mut element_t* block = (mut element_t*)allocate_storage(
-                arena_block_size * #sizeof(element_t), #alignof(element_t));
+            mut void* storage = std::malloc(arena_block_size * #sizeof(element_t), #alignof(element_t)) ?? {
+                case mut void* allocation: yield allocation;
+                default failure: raise $failure;
+            };
+            mut element_t* block = (mut element_t*)storage;
             @this.blocks.push_back(block) ?? {
                 case void: yield;
-                default: {
+                default failure:
                     std::free(block);
-                    clib::abort();
-                    yield;
-                }
+                    raise $failure;
             };
         }
         mut element_t* block = this.blocks.data()[this.length / arena_block_size];

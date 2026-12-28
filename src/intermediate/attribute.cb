@@ -4,6 +4,9 @@ include "context.cb";
 include "../core/typed_pool.cb";
 include "../frontend/source.cb";
 include "../frontend/token.cb";
+include "../core/identifier_table.cb";
+include "../core/source_span.cb";
+include <std>;
 
 import "context.cb";
 import "../frontend/ast/syntax.cb";
@@ -11,6 +14,10 @@ import "../ir/module.cb";
 import "../core/typed_pool.cb";
 import "../frontend/source.cb";
 import "../frontend/token.cb";
+import "../core/identifier_table.cb";
+import "../core/source_span.cb";
+import <std::string>;
+import <std::string_view>;
 
 export fn attach_attributes(mut lowering_context& context, i32 first, attribute_owner kind, i32 owner) {
     i32 node = first;
@@ -21,8 +28,13 @@ export fn attach_attributes(mut lowering_context& context, i32 first, attribute_
         attribute.owner_kind = kind;
         attribute.owner = owner;
         attribute.key = syntax.name;
-        attribute.value_first = syntax.value_first;
-        attribute.value_count = syntax.value_count;
+        if (syntax.value_count != 0) {
+            token& first = context.source.tokens[syntax.value_first];
+            token& last = context.source.tokens[syntax.value_first + syntax.value_count - 1];
+            usize length = last.span.offset + last.span.length - first.span.offset;
+            std::string_view spelling(context.source.contents.data() + first.span.offset, length);
+            attribute.value = @context.ir.attribute_values.intern(spelling);
+        }
         node = syntax.next;
     }
 }

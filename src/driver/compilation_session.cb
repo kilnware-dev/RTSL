@@ -56,7 +56,7 @@ export fn compile(command_line& options) -> i32 {
         clib::puts("cannot open output");
         return 1;
     }
-    bool written = write_ir(source, lowering.ir, output);
+    bool written = write_ir(source.identifiers, lowering.ir, output);
     i32 closed = clib::fclose(output);
     if (!written || closed != 0) {
         clib::puts("cannot write output");

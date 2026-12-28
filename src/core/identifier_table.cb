@@ -12,25 +12,26 @@ import <clib>;
 
 export class identifier_table {
   public:
-    fn identifier_table() {
-        @this.strings.append();
+    fn intern(mut this, std::string_view spelling) -> i32 {
+        return @this.try_intern(spelling) ?? {
+            case i32 id: yield id;
+            default: clib::abort(); yield 0;
+        };
     }
 
-    fn intern(mut this, std::string_view spelling) -> i32 {
+    fn try_intern(mut this, std::string_view spelling) -> i32 ! std::allocation_failure | std::overflow {
+        if (this.strings.size() == 0) discard @this.strings.try_append();
         trie_match<i32> existing = this.symbols.lookup(spelling);
         if (existing.matched) {
             return existing.value;
         }
-        i32 id = @this.strings.append();
+        i32 id = @this.strings.try_append();
         mut std::string& owned = this.strings[id];
         @owned.assign(spelling.data(), spelling.size()) ?? {
             case void: yield;
-            default: {
-                clib::abort();
-                yield;
-            }
+            default failure: raise $failure;
         };
-        @this.symbols.insert(spelling, id);
+        @this.symbols.try_insert(spelling, id);
         return id;
     }
 

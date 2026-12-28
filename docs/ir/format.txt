@@ -134,8 +134,9 @@ Initial subset and limits
   at most three arguments and have a non-void result. dot and max are
   currently recognized operations, not yet standard-library declarations.
 - if/else and while with braced bodies, return and definite-return checks.
-- One vertex entry and one fragment entry per translation unit, allowed
-  individually. Each accepts one record; vertex returns a Position-derived
+  Boolean && and || use short-circuit branches and anonymous local slots.
+- One vertex entry and one fragment entry per name, allowed individually.
+  A linked artifact may contain multiple independently named programs. Each accepts one record; vertex returns a Position-derived
   record and fragment returns vec4. No geometry emission yet.
 - No user-defined constructors/methods, templates beyond native vector
   syntax, full Cinnabar declaration syntax, imports, texture/sampler
@@ -145,7 +146,7 @@ Initial subset and limits
   and IR records use growing typed arenas with stable references, bounded
   by memory and the signed 32-bit artifact ID representation rather than
   fixed source/table capacities. Recursive syntax and lowering depth are
-  limited to 128 levels. Version 2 changes only floating literal payloads.
+  limited to 128 levels. Existing version 2 fields remain unchanged.
   Allocation failure in an internal arena is fatal; source read failure
   is reported through the driver.
 
