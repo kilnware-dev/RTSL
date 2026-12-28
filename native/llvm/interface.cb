@@ -1,18 +1,18 @@
 // Link-private bridge. This module is used only by the RTSL native provider.
 module rtsl_llvm_bridge {
-    export extern "C" fn rtsl_llvm_compile(char* text,
-        usize length,
-        usize input_words,
-        usize output_words,
-        usize uniform_words,
-        mut i32* status) -> mut void*;
+    export extern "C" fn rtsl_llvm_compile_plan(u32* words,
+        usize count,
+        mut u32* metadata,
+        mut u32* status) -> mut void*;
     export extern "C" fn rtsl_llvm_invoke(mut void* handle,
         u32* input,
         usize input_words,
         mut u32* output,
         usize output_words,
         u32* uniform,
-        usize uniform_words) -> i32;
+        usize uniform_words,
+        u32 budget,
+        mut u32* report) -> u32;
     export extern "C" fn rtsl_llvm_destroy(mut void* handle);
     export extern "C" fn rtsl_llvm_test_compilations() -> u64;
     export extern "C" fn rtsl_llvm_test_destructions() -> u64;

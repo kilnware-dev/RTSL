@@ -488,7 +488,8 @@ std::unique_ptr<llvm::Module> build_plan(const uint32_t* words, size_t count,
     auto module = std::make_unique<llvm::Module>("rtsl-native-plan-v1", context);
     Generator generator(plan, context, *module);
     generator.generate();
-    if (llvm::verifyModule(*module, nullptr)) { status = Status::compilation_failure; return {}; }
+    if (module->size() != 1 || !module->global_empty() ||
+        module->begin()->isDeclaration() || llvm::verifyModule(*module, &llvm::errs())) { status = Status::compilation_failure; return {}; }
     layout = plan.layout;
     status = Status::success;
     return module;

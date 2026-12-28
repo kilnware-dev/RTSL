@@ -1,4 +1,8 @@
-RTSL native LLVM stage proof
+RTSL native LLVM stage proof (historical milestones)
+
+For the current structured CFG API and reproduction commands, see
+native-cfg-wip.txt. The earlier commands below describe the preceding
+verified commits and predate the new explicit-budget API.
 
 The initial isolated milestone (before the branchless uniform checkpoint
 below) is not the production software renderer. It uses

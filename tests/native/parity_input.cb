@@ -58,3 +58,19 @@ export fn emit_word(u32 word) {
     }
     clib::putchar(10);
 }
+
+
+// Order and status codes are the same in both independent processes.
+export fn emit_probe(u32 status,
+    u32 function,
+    u32 instruction,
+    u32 steps,
+    u32* words) {
+    emit_word(status);
+    emit_word(function);
+    emit_word(instruction);
+    emit_word(steps);
+    for (usize index = 0; index < 4; ++index) {
+        emit_word(words[index]);
+    }
+}

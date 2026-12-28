@@ -48,7 +48,7 @@ fn exercise(std::string_view artifact) -> i32 {
     u32[4] pixel;
     for (usize index = 0; index < 32; ++index) {
         input[0] = (u32)index;
-        vertex.invoke(&input[0], 6, &varied[0], 7) ?? {
+        vertex.invoke(&input[0], 6, &varied[0], 7, nullptr, 0, 1024) ?? {
             case void: yield;
             default: return 4;
         };
@@ -56,7 +56,7 @@ fn exercise(std::string_view artifact) -> i32 {
             varied[4] != input[3] || varied[5] != input[4] || varied[6] != input[5]) {
             return 5;
         }
-        fragment.invoke(&varied[0], 7, &pixel[0], 4) ?? {
+        fragment.invoke(&varied[0], 7, &pixel[0], 4, nullptr, 0, 1024) ?? {
             case void: yield;
             default: return 6;
         };
@@ -64,7 +64,7 @@ fn exercise(std::string_view artifact) -> i32 {
             return 7;
         }
     }
-    vertex.invoke(&input[0], 5, &varied[0], 7) ?? {
+    vertex.invoke(&input[0], 5, &varied[0], 7, nullptr, 0, 1024) ?? {
         case native_error error:
             if (error != native_error::invalid_arguments) { return 8; }
             yield;
@@ -81,7 +81,7 @@ fn arithmetic(std::string_view artifact) -> i32 {
     u32[3] input = {0x3fc00000, 0x3f000000, 0x40000000};
     u32[4] output;
     for (usize index = 0; index < 8; ++index) {
-        shader.invoke(&input[0], 3, &output[0], 4) ?? {
+        shader.invoke(&input[0], 3, &output[0], 4, nullptr, 0, 1024) ?? {
             case void: yield;
             default: return 21;
         };
@@ -102,6 +102,40 @@ fn reject(std::string_view artifact, native_error expected) -> i32 {
             return 30 + (i32)error;
         default: return 39;
     };
+}
+
+fn branch_test(std::string_view artifact) -> i32 {
+    compiled_shader shader = compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        default: return 40;
+    };
+    u32[3] input = {0x3f800000, 0x3f000000, 0x3e800000};
+    u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
+    shader.invoke(&input[0], 3, &output[0], 4, nullptr, 0, 0) ?? {
+        case native_execution_failure failure:
+            if (failure.error != native_execution_error::budget_exhausted ||
+                failure.function != 0 || failure.instruction != 0 || failure.steps != 0) {
+                return 41;
+            }
+            yield;
+        default: return 42;
+    };
+    if (output[0] != 0x55aa55aa) { return 43; }
+    shader.invoke(&input[0], 3, &output[0], 4, nullptr, 0, 1024) ?? {
+        case void: yield;
+        default: return 44;
+    };
+    if (output[0] != input[0] || output[1] != input[1] || output[2] != input[2] ||
+        output[3] != 0x3f800000) { return 45; }
+    input[0] = 0xbf800000;
+    shader.invoke(&input[0], 3, &output[0], 4, nullptr, 0, 1024) ?? {
+        case void: yield;
+        default: return 46;
+    };
+    for (usize index = 0; index < 4; ++index) {
+        if (output[index] != 0) { return 47; }
+    }
+    return 0;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
@@ -130,11 +164,11 @@ fn main(i32 argc, char** argv) -> i32 {
     if (result != 0) { return result; }
     result = reject(std::string_view(uniform_artifact), native_error::unsupported);
     if (result != 0) { return result; }
-    result = reject(std::string_view(branch_artifact), native_error::unsupported);
+    result = branch_test(std::string_view(branch_artifact));
     if (result != 0) { return result; }
     result = reject("RTSL-IR 2\nend\n", native_error::invalid_artifact);
     if (result != 0) { return result; }
-    if (rtsl_llvm_test_compilations() != compiled + 3 || rtsl_llvm_test_destructions() != destroyed + 3) {
+    if (rtsl_llvm_test_compilations() != compiled + 4 || rtsl_llvm_test_destructions() != destroyed + 4) {
         return 102;
     }
     return 0;

@@ -38,19 +38,19 @@ fn compare_stage(std::string_view artifact,
         }
         if (expected_uniforms != 0) {
             output[0] = 0x55aa55aa;
-            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs) ?? {
-                case native_error error:
-                    if (error != native_error::invalid_arguments) { return 23; }
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, nullptr, 0, 1024) ?? {
+                case native_execution_failure error:
+                    if (error.error != native_execution_error::unavailable_uniform) { return 23; }
                     yield;
                 default: return 24;
             };
-            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, nullptr, expected_uniforms) ?? {
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, nullptr, expected_uniforms, 1024) ?? {
                 case native_error error:
                     if (error != native_error::invalid_arguments) { return 25; }
                     yield;
                 default: return 26;
             };
-            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms - 1) ?? {
+            shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms - 1, 1024) ?? {
                 case native_error error:
                     if (error != native_error::invalid_arguments) { return 27; }
                     yield;
@@ -58,7 +58,7 @@ fn compare_stage(std::string_view artifact,
             };
             if (output[0] != 0x55aa55aa) { return 36; }
         }
-        shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms) ?? {
+        shader.invoke(&input[0], expected_inputs, &output[0], expected_outputs, &matrix[0], expected_uniforms, 1024) ?? {
             case void: yield;
             default: return 29;
         };
@@ -79,26 +79,73 @@ fn rejects_stage(std::string_view artifact,
     };
 }
 
+fn probe_failure(std::string_view artifact,
+    usize input_count,
+    bool conditional)
+    -> i32 {
+    compiled_shader shader = compiled_shader::compile(artifact, "main", native_stage::fragment) ?? {
+        case compiled_shader value: yield $value;
+        default: return 60;
+    };
+    u32[3] input = {0x3f800000, 0x3f800000, 0x3f800000};
+    u32[4] budgets = {0, 2, 3, 64};
+    for (usize index = 0; index < 4; ++index) {
+        u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
+        shader.invoke(&input[0], input_count, &output[0], 4, nullptr, 0, budgets[index]) ?? {
+            case void:
+                emit_probe(0, 0, 0, 0, &output[0]);
+                yield;
+            case native_execution_failure failure:
+                u32 code = 4;
+                if (failure.error == native_execution_error::unavailable_value) { code = 5; }
+                else if (failure.error == native_execution_error::unavailable_uniform) { code = 6; }
+                emit_probe(code, failure.function, failure.instruction, failure.steps, &output[0]);
+                yield;
+            default: return 61;
+        };
+    }
+    if (conditional) {
+        input[0] = 0xbf800000;
+        u32[4] output;
+        shader.invoke(&input[0], input_count, &output[0], 4, nullptr, 0, 1024) ?? {
+            case void: yield;
+            default: return 62;
+        };
+        emit_probe(0, 0, 0, 0, &output[0]);
+    }
+    return 0;
+}
+
 fn main(i32 argc, char** argv) -> i32 {
-    if (argc != 4) { return 100; }
+    if (argc != 7) { return 100; }
     std::string cube = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
     std::string voxel = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
     std::string branchless = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
+    std::string non_dominating = read_file(argv[4]) ?? { case std::string value: yield $value; default: return 106; };
+    std::string loop = read_file(argv[5]) ?? { case std::string value: yield $value; default: return 107; };
+    std::string conditional = read_file(argv[6]) ?? { case std::string value: yield $value; default: return 108; };
     u64 compilations = rtsl_llvm_test_compilations();
     u64 destructions = rtsl_llvm_test_destructions();
     i32 result = compare_stage(std::string_view(cube), "main", native_stage::vertex, 9, 10, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(cube), "main", native_stage::fragment, 10, 4, 0, false);
     if (result != 0) { return result; }
     result = compare_stage(std::string_view(voxel), "water", native_stage::fragment, 15, 4, 0, false);
     if (result != 0) { return result; }
     result = compare_stage(std::string_view(branchless), "main", native_stage::fragment, 6, 4, 0, true);
     if (result != 0) { return result; }
-    if (!rejects_stage(std::string_view(cube), "main", native_stage::fragment) ||
-        !rejects_stage(std::string_view(voxel), "terrain", native_stage::vertex) ||
+    if (!rejects_stage(std::string_view(voxel), "terrain", native_stage::vertex) ||
         !rejects_stage(std::string_view(voxel), "terrain", native_stage::fragment) ||
         !rejects_stage(std::string_view(voxel), "water", native_stage::vertex)) {
         return 105;
     }
-    if (rtsl_llvm_test_compilations() != compilations + 3 || rtsl_llvm_test_destructions() != destructions + 3) {
+    result = probe_failure(std::string_view(non_dominating), 1, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(loop), 1, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(conditional), 3, true);
+    if (result != 0) { return result; }
+    if (rtsl_llvm_test_compilations() != compilations + 7 || rtsl_llvm_test_destructions() != destructions + 7) {
         return 104;
     }
     return 0;

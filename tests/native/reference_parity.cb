@@ -66,16 +66,85 @@ fn compare_stage(std::string_view artifact,
     return 0;
 }
 
+fn run_probe(ir_module& program,
+    usize input_count,
+    u32 budget,
+    f32 first_value)
+    -> i32 {
+    ir_invocation invocation = begin_invocation(program, 0) ?? { default: return 60; };
+    ir_component[3] input;
+    input[0].floating = first_value;
+    input[1].floating = 1.0;
+    input[2].floating = 1.0;
+    set_parameter(@invocation, 0, program.locals.data()[0].type, &input[0], input_count) ?? { default: return 61; };
+    u32[4] output = {0x55aa55aa, 0x55aa55aa, 0x55aa55aa, 0x55aa55aa};
+    u32 steps = 0;
+    while (steps < budget && !invocation.complete) {
+        ++steps;
+        step(@invocation) ?? {
+            case void: yield;
+            case execution_failure failure:
+                u32 code = 5;
+                if (failure.reason == "unavailable uniform") { code = 6; }
+                else if (!(failure.reason == "unavailable operand")) { return 62; }
+                emit_probe(code, (u32)failure.function, (u32)failure.instruction, steps, &output[0]);
+                return 0;
+            default: return 63;
+        };
+    }
+    if (!invocation.complete) {
+        emit_probe(4, (u32)invocation.function_id, (u32)invocation.next_instruction, steps, &output[0]);
+        return 0;
+    }
+    ir_value_view view = inspect_result(invocation) ?? {
+        case ir_value_view value: yield value;
+        default: return 64;
+    };
+    if (view.count != 4) { return 65; }
+    for (usize index = 0; index < 4; ++index) {
+        output[index] = float_bits(view.data[index].floating);
+    }
+    emit_probe(0, 0, 0, 0, &output[0]);
+    return 0;
+}
+
+fn probe_failure(std::string_view artifact,
+    usize input_count,
+    bool conditional)
+    -> i32 {
+    ir_module program = read_ir(artifact) ?? { default: return 66; };
+    u32[4] budgets = {0, 2, 3, 64};
+    for (usize index = 0; index < 4; ++index) {
+        i32 result = run_probe(program, input_count, budgets[index], 1.0);
+        if (result != 0) { return result; }
+    }
+    if (conditional) {
+        return run_probe(program, input_count, 1024, -1.0);
+    }
+    return 0;
+}
+
 fn main(i32 argc, char** argv) -> i32 {
-    if (argc != 4) { return 100; }
+    if (argc != 7) { return 100; }
     std::string cube = read_file(argv[1]) ?? { case std::string value: yield $value; default: return 101; };
     std::string voxel = read_file(argv[2]) ?? { case std::string value: yield $value; default: return 102; };
     std::string branchless = read_file(argv[3]) ?? { case std::string value: yield $value; default: return 103; };
+    std::string non_dominating = read_file(argv[4]) ?? { case std::string value: yield $value; default: return 106; };
+    std::string loop = read_file(argv[5]) ?? { case std::string value: yield $value; default: return 107; };
+    std::string conditional = read_file(argv[6]) ?? { case std::string value: yield $value; default: return 108; };
     i32 result = compare_stage(std::string_view(cube), "main", 1, 9, 10, 16, false);
+    if (result != 0) { return result; }
+    result = compare_stage(std::string_view(cube), "main", 2, 10, 4, 0, false);
     if (result != 0) { return result; }
     result = compare_stage(std::string_view(voxel), "water", 2, 15, 4, 0, false);
     if (result != 0) { return result; }
     result = compare_stage(std::string_view(branchless), "main", 2, 6, 4, 0, true);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(non_dominating), 1, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(loop), 1, false);
+    if (result != 0) { return result; }
+    result = probe_failure(std::string_view(conditional), 3, true);
     if (result != 0) { return result; }
     return 0;
 }

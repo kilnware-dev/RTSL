@@ -31,3 +31,88 @@ runtime absent-uniform semantics, verify real CFG and cube fragment, malformed
 non-dominating operands, loop budget, transactional output, and repeat the
 previous 576-word parity/full regressions. Publish to active only after
 reviewed actual test evidence. This note is a recovery marker, not a result.
+
+Verified continuation (scope: no helper or checked-integer support)
+------------------------------------------------------------------
+
+The recovered snapshot is now wired into the optional native provider in a
+child commit. The old LLVM text compiler export and Cinnabar text lowerer
+are removed. The sole private entry is a validated transient word plan.
+Canonical compiler parsing/verification remains the only artifact parser.
+The private native plan cap is 1024 types, 4096 fields, one selected stage,
+1024 locals/PCs, 4096 value words and 1024 readiness words, input/output
+64 words and at most one used mat4 uniform. No helper call is accepted.
+Types and instructions are checked before codegen; address offsets come
+from checked local/member rows, not caller-provided pointer values.
+Integer arithmetic and convert remain unsupported. Native draw/render
+integration is still deferred.
+
+The sole invoke API requires explicit input/output/uniform counts and a
+u32 instruction budget. Budget is consumed by original canonical PCs, one
+per attempted instruction; execution failure records function, current PC
+and attempted steps. Zero budget fails at entry PC before executing.
+Unavailable address/value and absent uniform are typed runtime failures
+at their executed instruction. Uniform count zero is absence; malformed
+nonzero count/null binding is an invalid argument. Result bits are retained
+in fixed scratch and only copied to caller output on success. A conditional
+uniform declaration may be entirely unused on the selected path.
+
+LLVM22's LLJIT default process-symbol linkage is enabled unless explicitly
+disabled: the previous proof did not install a resolver, but had not turned
+that default off. This checkpoint explicitly disables it. The default
+native platform then fails creation (requires process symbols JITDylib),
+so the shader-only generated module uses LLVM's inactive platform (no
+global constructors/destructors or symbols needed). The sole generated
+entry is verified with LLVM and audited for no declarations or globals.
+The JIT fails closed if codegen cannot materialize without a process
+resolver. A fixed test probe confirms that the known process symbol puts
+cannot be resolved. No arbitrary LLVM text entry remains exported.
+
+Linux proof (LLVM 22.1.8; shared Crucible checkpoint 02f05f6):
+native and actual unchanged Rutile reference 4ea8dbf executables compare
+704 stage output words plus 104 status/function/PC/steps/output words.
+Actual triangle and original native tests pass. The independent stage
+comparisons cover cube vertex AND fragment, voxel water fragment, and
+branchless edge inputs. Three actual canonical/compiled failure fixtures
+cover an earlier textual operand skipped by a branch, a fuel-exhausting
+self-loop, and a conditional uniform read (absent binding succeeds only
+if the read is skipped). All 808 compared words are bit-identical. The skipped operand fails at
+function 0, PC 3, attempted step 3; budget 2 instead stops before PC 3.
+The self-loop stops at PC 2 with exactly 64 consumed steps, and the
+conditional uniform read fails at PC 7, step 8; the opposite path succeeds
+without a binding. Every failure leaves all four sentinel output words
+unchanged. The Python runner asserts these independently expected records.
+The private plan hostile tests also cover invalid bounds/types/ownership/
+address roles, skipped address readiness, unsupported calls, malformed
+uniform bindings, predicates including NaN/signed-zero, exact fuel and
+transactional output, and no process symbol resolution. Seven actual
+parity stages compile and destroy once; the original separate native
+fixture runner compiles/destroys four. No production renderer changes,
+Windows native JIT or VSIX integration claimed. Compiler CLI, IR verifier,
+interface-layout, binary32, LSP and RTSD1 debug-map regressions were
+rebuilt and passed on Linux.
+
+Timing, measured with shell time in the fresh shared cloud: CMake configure
+0.50s, initial native bridge+plan build 12.59s, one-file bridge incremental
+8.17s. Actual rtslc build 7.81s; focused native/reference target builds
+roughly 1-2s each, private hostile tests ~0.19s, independent 808-word
+parity runner ~0.24s. These are build/test observations, not production
+shader performance guarantees.
+
+Reproduction (Rutile as sibling checkout, native bridge built as in
+native-proof.txt, LD_LIBRARY_PATH includes native LLVM shared lib):
+  cd tests/native
+  for s in triangle arithmetic unsupported-uniform branch branchless conditional-uniform; do
+      ../../.build/debug/rtslc "$s.rtsl" -o ".build/$s.rtslir"
+  done
+  ../../.build/debug/rtslc ../../../Rutile/examples/02-spinning-cube/cube.rtsl -o .build/cube.rtslir
+  ../../.build/debug/rtslc ../../../Rutile/examples/08-voxel-renderer/voxel.rtsl -o .build/voxel.rtslir
+  crucible --batch build cinnabar.yaml native-tests
+  crucible --batch build cinnabar.yaml parity-tests
+  crucible --batch build cinnabar.yaml reference-parity-tests
+  .build/debug/native-tests .build/triangle.rtslir .build/arithmetic.rtslir \
+      .build/unsupported-uniform.rtslir .build/branch.rtslir
+  python3 bridge_checks.py ../../native/llvm/.build/librtsl_llvm.so
+  python3 parity_checks.py .build/debug/parity-tests .build/debug/reference-parity-tests \
+      .build/cube.rtslir .build/voxel.rtslir .build/branchless.rtslir \
+      non-dominating.rtslir fuel-loop.rtslir .build/conditional-uniform.rtslir

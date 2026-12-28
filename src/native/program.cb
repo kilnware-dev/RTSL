@@ -1,15 +1,15 @@
 include <std>;
 include <rtsl_ir>;
 include <rtsl_llvm_bridge>;
-include "lower.cb";
+include "plan.cb";
 include "contract.cb";
 
-import <std::string>;
+import <std::vector>;
 import <std::string_view>;
 import <std::error>;
 import <rtsl_ir>;
 import <rtsl_llvm_bridge>;
-import "lower.cb";
+import "plan.cb";
 import "contract.cb";
 
 export enum class native_stage : u08 {
@@ -41,25 +41,34 @@ public:
         u32* input,
         usize input_count,
         mut u32* output,
-        usize output_count)
-        -> void | native_error {
-        return this.invoke(input, input_count, output, output_count, nullptr, 0);
-    }
-
-    fn invoke(this,
-        u32* input,
-        usize input_count,
-        mut u32* output,
         usize output_count,
         u32* uniform,
-        usize uniform_count)
-        -> void | native_error {
-        if (uniform_count != this.uniforms || input_count != this.inputs || output_count != this.outputs) {
-            return native_error::invalid_arguments;
+        usize uniform_count,
+        u32 budget)
+        -> void | native_error | native_execution_failure {
+        u32[3] report;
+        u32 status = rtsl_llvm_invoke(this.handle,
+            input,
+            input_count,
+            output,
+            output_count,
+            uniform,
+            uniform_count,
+            budget,
+            &report[0]);
+        if (status == 0) { return; }
+        if (status == 1) { return native_error::invalid_arguments; }
+        native_execution_error error;
+        if (status == 4) {
+            error = native_execution_error::budget_exhausted;
+        } else if (status == 5) {
+            error = native_execution_error::unavailable_value;
+        } else if (status == 6) {
+            error = native_execution_error::unavailable_uniform;
+        } else {
+            return native_error::compilation_failure;
         }
-        if (rtsl_llvm_invoke(this.handle, input, input_count, output, output_count, uniform, uniform_count) != 0) {
-            return native_error::invalid_arguments;
-        }
+        return native_execution_failure(error, report[0], report[1], report[2]);
     }
 
     fn compile(std::string_view artifact,
@@ -94,21 +103,16 @@ public:
         if (selected < 0) {
             return native_error::invalid_arguments;
         }
-        std::string text;
-        lowered_shader lowered = lower_native(ir, selected, @text) ?? {
-            case lowered_shader result: yield result;
+        std::vector<u32> plan;
+        make_plan(ir, selected, @plan) ?? {
+            case void: yield;
             case native_error error: return error;
         };
-        i32 status = 0;
-        mut void* handle = rtsl_llvm_compile(text.data(),
-            text.size(),
-            lowered.input_words,
-            lowered.output_words,
-            lowered.uniform_words,
-            &status);
-        if (status != 0 || handle == nullptr) {
-            return native_error::compilation_failure;
-        }
-        return compiled_shader(handle, lowered.input_words, lowered.output_words, lowered.uniform_words);
+        u32[3] metadata;
+        u32 status;
+        mut void* handle = rtsl_llvm_compile_plan(plan.data(), plan.size(), &metadata[0], &status);
+        if (status == 1 || status == 3) { return native_error::unsupported; }
+        if (status != 0 || handle == nullptr) { return native_error::compilation_failure; }
+        return compiled_shader(handle, (usize)metadata[0], (usize)metadata[1], (usize)metadata[2]);
     }
 }

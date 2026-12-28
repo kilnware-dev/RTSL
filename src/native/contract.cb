@@ -5,3 +5,23 @@ export enum class native_error : u08 {
     compilation_failure,
     invalid_arguments
 }
+
+
+export enum class native_execution_error : u08 {
+    budget_exhausted,
+    unavailable_value,
+    unavailable_uniform
+}
+
+export class native_execution_failure {
+    native_execution_error error;
+    u32 function;
+    u32 instruction;
+    u32 steps;
+
+    fn native_execution_failure(native_execution_error error,
+        u32 function,
+        u32 instruction,
+        u32 steps)
+        : this.error = error, this.function = function, this.instruction = instruction, this.steps = steps {}
+}
