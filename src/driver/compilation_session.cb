@@ -1,6 +1,7 @@
 include "../frontend/parser/parser.cb";
 include "../intermediate/context.cb";
 include "command_line.cb";
+include "native_object.cb";
 include "../frontend/source.cb";
 include "../frontend/lexer/lexer.cb";
 include "../frontend/parser/declaration.cb";
@@ -13,6 +14,7 @@ include "../core/diagnostic.cb";
 include <clib>;
 
 import "command_line.cb";
+import "native_object.cb";
 import "../frontend/source.cb";
 import "../frontend/lexer/lexer.cb";
 import "../frontend/parser/parser.cb";
@@ -37,31 +39,40 @@ fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> 
         clib::puts("cannot generate interface: unsupported or inconsistent host vertex layout");
         return 1;
     }
-    // The generic host supplies isolated output paths and chooses the native
-    // target toolchain. The neutral serialization itself is target-independent.
-    mut void* payload = clib::fopen(options.payload, "wb");
-    if (payload == nullptr) {
-        clib::puts("cannot open payload output");
+    native_object_format format = select_native_object(options.target);
+    if (format == native_object_format::unsupported) {
+        clib::puts("cannot generate interface: unsupported native object target");
         return 1;
     }
-    usize count = 0;
-    bool written = write_ir_payload(source.identifiers, ir, payload, options.identity, &count);
-    i32 closed = clib::fclose(payload);
+    usize count = measure_ir(source.identifiers, ir);
+    if (!valid_object_size(count, options.identity)) {
+        clib::puts("cannot generate interface: native object exceeds size limit");
+        return 1;
+    }
+    mut void* object = clib::fopen(options.object, "wb");
+    if (object == nullptr) {
+        clib::puts("cannot open native object output");
+        return 1;
+    }
+    bool written = write_object_header(object, format, count, options.identity);
+    if (written) written = write_ir(source.identifiers, ir, object);
+    if (written) written = write_object_footer(object, format, count, options.identity);
+    i32 closed = clib::fclose(object);
     if (!written || closed != 0) {
-        discard remove(options.payload);
-        clib::puts("cannot write payload output");
+        discard remove(options.object);
+        clib::puts("cannot write native object output");
         return 1;
     }
     mut void* declarations = clib::fopen(options.declarations, "wb");
     if (declarations == nullptr) {
-        discard remove(options.payload);
+        discard remove(options.object);
         clib::puts("cannot open declaration output");
         return 1;
     }
     written = write_payload_declarations(source.identifiers, ir, declarations, options.identity, count);
     closed = clib::fclose(declarations);
     if (!written || closed != 0) {
-        discard remove(options.payload);
+        discard remove(options.object);
         discard remove(options.declarations);
         clib::puts("cannot write declaration output");
         return 1;

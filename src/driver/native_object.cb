@@ -1,0 +1,203 @@
+include <std>;
+include "../core/file.cb";
+
+import <std::string_view>;
+import "../core/file.cb";
+
+extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
+extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
+
+export enum class native_object_format : u08 {
+    unsupported,
+    coff,
+    elf
+}
+
+export fn select_native_object(char* target) -> native_object_format {
+    std::string_view triple(target);
+    if (triple == "x86_64-pc-windows-msvc") return native_object_format::coff;
+    if (triple == "x86_64-unknown-linux-gnu" || triple == "x86_64-pc-linux-gnu")
+        return native_object_format::elf;
+    return native_object_format::unsupported;
+}
+
+// The interface protocol accepts native objects up to 64 MiB. Bound the
+// complete object (including header, symbol and section tables), not just IR.
+meta const usize object_limit = 64 * 1024 * 1024;
+
+fn symbol_size(char* identity) -> usize {
+    return std::string_view(identity).size() + 11; // rtsl_ + identity + _bytes
+}
+
+export fn valid_object_size(usize count, char* identity) -> bool {
+    usize length = symbol_size(identity);
+    return count > 0 && count <= object_limit - 1024 && length <= object_limit - 1024 - count;
+}
+
+fn object_word(mut void* stream, usize value, i32 bytes) {
+    for (i32 index = 0; index < bytes; ++index) {
+        fputc((i32)(value % 256), stream);
+        value = value / 256;
+    }
+}
+
+fn object_zero(mut void* stream, usize count) {
+    for (usize index = 0; index < count; ++index) fputc(0, stream);
+}
+
+fn object_symbol(mut void* stream, char* identity) {
+    fputs("rtsl_", stream);
+    fputs(identity, stream);
+    fputs("_bytes", stream);
+    fputc(0, stream);
+}
+
+fn align_object(usize position, usize alignment) -> usize {
+    return (position + alignment - 1) / alignment * alignment;
+}
+
+// A single initialized, readable, non-writable .rdata section. The COFF
+// symbol table publishes one external data symbol via its string table.
+meta const usize coff_data = 20 + 40;
+meta const usize coff_machine_amd64 = 0x8664;
+meta const usize coff_readonly_data = 0x40100040; // READ | ALIGN_1BYTES | INITIALIZED_DATA
+
+fn write_coff_header(mut void* stream, usize count) {
+    object_word(stream, coff_machine_amd64, 2);
+    object_word(stream, 1, 2); // NumberOfSections
+    object_word(stream, 0, 4); // TimeDateStamp (deterministic)
+    object_word(stream, align_object(coff_data + count, 4), 4);
+    object_word(stream, 1, 4); // NumberOfSymbols
+    object_word(stream, 0, 2); // SizeOfOptionalHeader
+    object_word(stream, 0, 2); // Characteristics
+    fputs(".rdata", stream);
+    object_zero(stream, 2);
+    object_zero(stream, 8); // VirtualSize, VirtualAddress
+    object_word(stream, count, 4);
+    object_word(stream, coff_data, 4);
+    object_zero(stream, 12); // Relocations, line numbers and counts
+    object_word(stream, coff_readonly_data, 4);
+}
+
+fn write_coff_footer(mut void* stream, usize count, char* identity) {
+    object_zero(stream, align_object(coff_data + count, 4) - coff_data - count);
+    object_word(stream, 0, 4); // Long symbol name, string table offset follows.
+    object_word(stream, 4, 4);
+    object_word(stream, 0, 4); // Symbol value: first byte of section
+    object_word(stream, 1, 2); // SectionNumber
+    object_word(stream, 0, 2); // Type (data)
+    fputc(2, stream); // IMAGE_SYM_CLASS_EXTERNAL
+    fputc(0, stream); // NumberOfAuxSymbols
+    object_word(stream, 4 + symbol_size(identity) + 1, 4);
+    object_symbol(stream, identity);
+}
+
+// ELF64 header, read-only allocated .rodata, null and global object symbol,
+// symbol strings, section-name strings, and the section headers, including a non-executable stack marker.
+meta const usize elf_data = 64;
+meta const usize elf_symbol_entry = 24;
+meta const usize elf_symbol_size = elf_symbol_entry * 2;
+meta const usize elf_section_entry = 64;
+meta const usize elf_section_names = 51;
+
+class elf_layout {
+    usize symbol_offset;
+    usize string_offset;
+    usize string_size;
+    usize names_offset;
+    usize section_offset;
+}
+
+fn layout_elf(usize count, char* identity) -> elf_layout {
+    elf_layout result;
+    result.symbol_offset = align_object(elf_data + count, 8);
+    result.string_offset = result.symbol_offset + elf_symbol_size;
+    result.string_size = symbol_size(identity) + 2;
+    result.names_offset = result.string_offset + result.string_size;
+    result.section_offset = align_object(result.names_offset + elf_section_names, 8);
+    return result;
+}
+
+fn write_elf_header(mut void* stream, elf_layout& layout) {
+    fputc(127, stream);
+    fputs("ELF", stream);
+    fputc(2, stream); // ELFCLASS64
+    fputc(1, stream); // ELFDATA2LSB
+    fputc(1, stream); // EV_CURRENT
+    object_zero(stream, 9); // System V ABI and reserved e_ident bytes
+    object_word(stream, 1, 2); // ET_REL
+    object_word(stream, 62, 2); // EM_X86_64
+    object_word(stream, 1, 4); // EV_CURRENT
+    object_zero(stream, 16); // No entry point or program headers
+    object_word(stream, layout.section_offset, 8);
+    object_word(stream, 0, 4); // Flags
+    object_word(stream, elf_data, 2);
+    object_zero(stream, 4); // No program headers
+    object_word(stream, elf_section_entry, 2);
+    object_word(stream, 6, 2); // Number of named and null sections
+    object_word(stream, 4, 2); // Section names table index
+}
+
+fn write_elf_section(mut void* stream, usize name, usize kind, usize flags,
+                     usize offset, usize size, usize link, usize info,
+                     usize alignment, usize entry_size) {
+    object_word(stream, name, 4);
+    object_word(stream, kind, 4);
+    object_word(stream, flags, 8);
+    object_word(stream, 0, 8); // Section virtual address
+    object_word(stream, offset, 8);
+    object_word(stream, size, 8);
+    object_word(stream, link, 4);
+    object_word(stream, info, 4);
+    object_word(stream, alignment, 8);
+    object_word(stream, entry_size, 8);
+}
+
+fn write_elf_footer(mut void* stream, elf_layout& layout, usize count, char* identity) {
+    object_zero(stream, layout.symbol_offset - elf_data - count);
+    object_zero(stream, elf_symbol_entry); // Mandatory null symbol
+    object_word(stream, 1, 4); // Symbol name offset in .strtab
+    fputc(17, stream); // STB_GLOBAL | STT_OBJECT
+    fputc(0, stream); // STV_DEFAULT
+    object_word(stream, 1, 2); // .rodata section index
+    object_word(stream, 0, 8); // First byte of .rodata
+    object_word(stream, count, 8); // Exact symbol extent
+    fputc(0, stream);
+    object_symbol(stream, identity);
+    fputc(0, stream);
+    fputs(".rodata", stream);
+    fputc(0, stream);
+    fputs(".symtab", stream);
+    fputc(0, stream);
+    fputs(".strtab", stream);
+    fputc(0, stream);
+    fputs(".shstrtab", stream);
+    fputc(0, stream);
+    fputs(".note.GNU-stack", stream);
+    fputc(0, stream);
+    object_zero(stream, layout.section_offset - layout.names_offset - elf_section_names);
+    object_zero(stream, elf_section_entry); // Null section
+    write_elf_section(stream, 1, 1, 2, elf_data, count, 0, 0, 1, 0); // PROGBITS | ALLOC
+    write_elf_section(stream, 9, 2, 0, layout.symbol_offset, elf_symbol_size, 3, 1, 8, elf_symbol_entry);
+    write_elf_section(stream, 17, 3, 0, layout.string_offset, layout.string_size, 0, 0, 1, 0);
+    write_elf_section(stream, 25, 3, 0, layout.names_offset, elf_section_names, 0, 0, 1, 0);
+    write_elf_section(stream, 35, 1, 0, 0, 0, 0, 0, 1, 0);
+}
+
+export fn write_object_header(mut void* stream, native_object_format format, usize count, char* identity) -> bool {
+    if (format == native_object_format::coff) write_coff_header(stream, count);
+    else if (format == native_object_format::elf) {
+        elf_layout layout = layout_elf(count, identity);
+        write_elf_header(stream, layout);
+    } else return false;
+    return artifact_error(stream) == 0;
+}
+
+export fn write_object_footer(mut void* stream, native_object_format format, usize count, char* identity) -> bool {
+    if (format == native_object_format::coff) write_coff_footer(stream, count, identity);
+    else if (format == native_object_format::elf) {
+        elf_layout layout = layout_elf(count, identity);
+        write_elf_footer(stream, layout, count, identity);
+    } else return false;
+    return artifact_error(stream) == 0;
+}

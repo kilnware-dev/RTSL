@@ -18,7 +18,7 @@ export class command_line {
     char* target;
     char* identity;
     char* declarations;
-    char* payload;
+    char* object;
     char* debug_map;
     bool verify_debug_map;
     command_line_status status;
@@ -49,11 +49,11 @@ fn parse_generator(i32 argc, char** argv) -> command_line {
         else if (key == "--target" && result.target == nullptr) result.target = value;
         else if (key == "--identity" && result.identity == nullptr) result.identity = value;
         else if (key == "--declarations" && result.declarations == nullptr) result.declarations = value;
-        else if (key == "--payload" && result.payload == nullptr) result.payload = value;
+        else if (key == "--object" && result.object == nullptr) result.object = value;
         else return result;
     }
     if (result.input == nullptr || result.source == nullptr || result.target == nullptr ||
-        result.identity == nullptr || result.declarations == nullptr || result.payload == nullptr) return result;
+        result.identity == nullptr || result.declarations == nullptr || result.object == nullptr) return result;
     if (!valid_identity(result.identity)) {
         result.error = "invalid interface identity";
         return result;
@@ -61,9 +61,9 @@ fn parse_generator(i32 argc, char** argv) -> command_line {
     std::string_view input(result.input);
     std::string_view source(result.source);
     std::string_view declarations(result.declarations);
-    std::string_view payload(result.payload);
-    if (input == declarations || input == payload || source == declarations ||
-        source == payload || declarations == payload) {
+    std::string_view object(result.object);
+    if (input == declarations || input == object || source == declarations ||
+        source == object || declarations == object) {
         result.error = "interface generator input and output files must be distinct";
         return result;
     }
@@ -195,5 +195,5 @@ export fn print_usage() {
     clib::puts("       rtslc --verify-debug-map MAP --input SOURCE --artifact IR");
     clib::puts("  -h, --help           Show this help.");
     clib::puts("       rtslc --generate-interface --input SNAPSHOT --source PATH");
-    clib::puts("             --target TRIPLE --identity NAME --declarations FILE --payload FILE");
+    clib::puts("             --target TRIPLE --identity NAME --declarations FILE --object FILE");
 }

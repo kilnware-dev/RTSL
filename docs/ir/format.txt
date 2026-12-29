@@ -185,14 +185,15 @@ Interface generation
 The generic interface-generation host may call rtslc with:
 
   --generate-interface --input SNAPSHOT --source PATH --target TRIPLE
-  --identity NAME --declarations FILE --payload FILE
+  --identity NAME --declarations FILE --object FILE
 
 The host supplies a private source snapshot, the original source path (for
 source diagnostics), the target triple, a unique identifier, and separate
 output paths. RTSL validates and serializes the same neutral IR as ordinary
 artifact output. Target selection does not change neutral IR bytes. The
-payload is native C source defining an immutable byte array; the declaration
-source exposes a read-only array reference named bytes in the generated
-module. The host materializes native code and its CBI from these sources. No
+object is a relocatable x86-64 COFF (Windows MSVC) or ELF64 (Linux GNU)
+file containing an immutable byte array. The declaration source exposes a
+read-only array reference named bytes in the generated module. The host
+links the object directly and creates the CBI from the declaration source. No
 GPU-specific format, runtime artifact lookup, extra sentinel byte, or owned
 copy of the shader data is required.

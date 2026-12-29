@@ -1,5 +1,6 @@
 """Integration checks. Pass the built rtslc executable as the only argument."""
 import pathlib
+from native_object import read_object
 import re
 import subprocess
 import sys
@@ -35,21 +36,16 @@ with tempfile.TemporaryDirectory() as path:
     run(fixtures / "triangle.rtsl", out)
     assert first == out.read_bytes(), "IR not deterministic"
     declarations = path / "generated.cb"
-    payload = path / "payload.c"
+    payload = path / "shader.o"
     identity = "generated_shader_test"
     generator = ["--generate-interface", "--input", str(fixtures / "triangle.rtsl"),
                  "--source", str(path / "original shader.rtsl"),
                  "--target", "x86_64-pc-linux-gnu", "--identity", identity,
-                 "--declarations", str(declarations), "--payload", str(payload)]
+                 "--declarations", str(declarations), "--object", str(payload)]
     result = subprocess.run([str(exe), *generator], capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
-    source = payload.read_text()
     native_symbol = "rtsl_" + identity + "_bytes"
-    assert source.startswith(f"const unsigned char {native_symbol}[] = {{")
-    assert source.endswith("};\n")
-    encoded = source.partition("{")[2].rpartition("}")[0]
-    assert re.fullmatch(r"(?:\s*\d+,)+\s*", encoded)
-    assert bytes(int(value) for value in re.findall(r"\d+", encoded)) == first
+    assert read_object(payload.read_bytes(), native_symbol, "elf") == first
     declaration_text = declarations.read_text()
     assert declaration_text.startswith(
         f"module {identity} {{\n"
@@ -84,15 +80,39 @@ with tempfile.TemporaryDirectory() as path:
         assert not declarations.exists() and not payload.exists()
     result = subprocess.run([str(exe), *generator], capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
-    # Generator output is independent of the selected native target.
+    # Native formats differ while their read-only IR bytes and declarations agree.
     generated = (declarations.read_bytes(), payload.read_bytes())
+    result = subprocess.run([str(exe), *generator], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert generated == (declarations.read_bytes(), payload.read_bytes())
     other = generator.copy()
     other[other.index("--target") + 1] = "x86_64-pc-windows-msvc"
     result = subprocess.run([str(exe), *other], capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert declarations.read_bytes() == generated[0]
+    coff = payload.read_bytes()
+    assert coff != generated[1]
+    assert read_object(coff, native_symbol, "coff") == first
+    result = subprocess.run([str(exe), *other], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert coff == payload.read_bytes()
+    alias = generator.copy()
+    alias[alias.index("--target") + 1] = "x86_64-unknown-linux-gnu"
+    result = subprocess.run([str(exe), *alias], capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
     assert generated == (declarations.read_bytes(), payload.read_bytes())
     declarations.unlink()
     payload.unlink()
+    unsupported = generator.copy()
+    unsupported[unsupported.index("--target") + 1] = "aarch64-unknown-linux-gnu"
+    result = subprocess.run([str(exe), *unsupported], capture_output=True, timeout=15)
+    assert result.returncode == 1 and b"unsupported native object target" in result.stdout
+    assert not declarations.exists() and not payload.exists()
+    obsolete = generator.copy()
+    obsolete[obsolete.index("--object")] = "--payload"
+    result = subprocess.run([str(exe), *obsolete], capture_output=True, timeout=15)
+    assert result.returncode == 2
+    assert not declarations.exists() and not payload.exists()
     invalid_identity = generator.copy()
     invalid_identity[invalid_identity.index("--identity") + 1] = "bad-name;"
     result = subprocess.run([str(exe), *invalid_identity], capture_output=True, timeout=15)

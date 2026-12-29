@@ -19,8 +19,7 @@ import "../core/source_span.cb";
 extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
 extern "C" fn fputs(char* text, mut void* stream) -> discard i32;
 
-// Emit decimal byte literals directly to the C payload source. This helper
-// does not pass through artifact_writer's byte encoding layer.
+// Declaration sizes use decimal digits without introducing another IR encoding.
 fn write_unsigned(mut void* stream, usize value) {
     if (value >= 10) write_unsigned(stream, value / 10);
     fputc(48 + (i32)(value % 10), stream);
@@ -28,13 +27,13 @@ fn write_unsigned(mut void* stream, usize value) {
 
 class artifact_writer {
     mut void* stream;
-    mut usize* payload_count;
+    mut usize* byte_count;
 
-    fn artifact_writer(mut void* stream, mut usize* payload_count)
-        : this.stream = stream, this.payload_count = payload_count {}
+    fn artifact_writer(mut void* stream, mut usize* byte_count)
+        : this.stream = stream, this.byte_count = byte_count {}
 
     fn text(this, char* value) {
-        if (this.payload_count == nullptr) {
+        if (this.byte_count == nullptr) {
             fputs(value, this.stream);
         } else {
             for (usize index = 0; value[index] != (char)0; ++index)
@@ -43,14 +42,11 @@ class artifact_writer {
     }
 
     fn character(this, i32 value) {
-        if (this.payload_count == nullptr) {
+        if (this.byte_count == nullptr) {
             fputc(value, this.stream);
             return;
         }
-        if (this.payload_count[0] % 16 == 0) fputs("\n    ", this.stream);
-        write_unsigned(this.stream, (usize)value);
-        fputc(44, this.stream);
-        this.payload_count[0] = this.payload_count[0] + 1;
+        this.byte_count[0] = this.byte_count[0] + 1;
     }
 
     fn number(this, i32 value) {
@@ -258,18 +254,13 @@ export fn write_ir(identifier_table& names, ir_module& ir, mut void* stream) -> 
     return artifact_error(stream) == 0;
 }
 
-// The C object's immutable array has exactly the bytes from the same
-// canonical serializer, including its final newline and no sentinel byte.
-export fn write_ir_payload(identifier_table& names, ir_module& ir, mut void* stream,
-                           char* identity, mut usize* count) -> bool {
-    fputs("const unsigned char rtsl_", stream);
-    fputs(identity, stream);
-    fputs("_bytes[] = {", stream);
-    count[0] = 0;
-    artifact_writer writer(stream, count);
+// Count the exact output from the canonical serializer before writing the
+// object header. Counting never writes a temporary artifact or C source.
+export fn measure_ir(identifier_table& names, ir_module& ir) -> usize {
+    usize count = 0;
+    artifact_writer writer(nullptr, &count);
     serialize_ir(writer, names, ir);
-    fputs("\n};\n", stream);
-    return artifact_error(stream) == 0;
+    return count;
 }
 
 // Host-side representation proposal: scalar values retain their Cinnabar

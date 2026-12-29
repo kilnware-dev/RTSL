@@ -1,6 +1,7 @@
 """Exercise RTSD1 generation and exact independent validation over the native CLI."""
 import os
 import pathlib
+from native_object import read_object
 import re
 import struct
 import subprocess
@@ -91,12 +92,11 @@ with tempfile.TemporaryDirectory() as path:
     run(source, "-o", path / "again.ir", "--debug-map", path / "again.rtsd")
     assert (path / "again.rtsd").read_bytes() == blob
     # The normal CBI generator still emits exactly the canonical IR bytes.
-    declarations, payload = path / "generated.cb", path / "payload.c"
+    declarations, payload = path / "generated.cb", path / "shader.o"
     run("--generate-interface", "--input", source, "--source", source,
         "--target", "x86_64-pc-linux-gnu", "--identity", "debug_test",
-        "--declarations", declarations, "--payload", payload)
-    encoded = payload.read_text().partition("{")[2].rpartition("}")[0]
-    assert bytes(map(int, re.findall(r"\d+", encoded))) == ir
+        "--declarations", declarations, "--object", payload)
+    assert read_object(payload.read_bytes(), "rtsl_debug_test_bytes", "elf") == ir
     # Output files are exclusive; preserve existing IR, map, input and aliases.
     run(source, "-o", artifact, "--debug-map", debug, expected=1)
     assert artifact.read_bytes() == ir and debug.read_bytes() == blob
