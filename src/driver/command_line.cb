@@ -12,7 +12,7 @@ export enum class command_line_status : u08 {
     version
 }
 
-meta const char* rtslc_version = "RTSLC 2026.12B1";
+meta const char* rtslc_version = "RTSLC 2026.12B2";
 
 export class command_line {
     char* input;
