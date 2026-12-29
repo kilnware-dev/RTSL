@@ -55,8 +55,8 @@ fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> 
         return 1;
     }
     bool written = write_object_header(object, format, count, options.identity);
-    if (written) written = write_ir(source.identifiers, ir, object);
-    if (written) written = write_object_footer(object, format, count, options.identity);
+    if (written) { written = write_ir(source.identifiers, ir, object); }
+    if (written) { written = write_object_footer(object, format, count, options.identity); }
     i32 closed = clib::fclose(object);
     if (!written || closed != 0) {
         discard remove(options.object);
@@ -98,7 +98,7 @@ export fn compile(command_line& options) -> i32 {
     }
 
     char* logical_path = options.source;
-    if (logical_path == nullptr) logical_path = options.input;
+    if (logical_path == nullptr) { logical_path = options.input; }
     diagnostic_queue lexical_diagnostics;
     if (!lex(@source, @lexical_diagnostics)) {
         print_diagnostics(lexical_diagnostics, logical_path);
@@ -122,7 +122,7 @@ export fn compile(command_line& options) -> i32 {
         return 1;
     }
 
-    if (options.identity != nullptr) return emit_interface(options, source, lowering.ir);
+    if (options.identity != nullptr) { return emit_interface(options, source, lowering.ir); }
     if (options.debug_map != nullptr) {
         return emit_debug_map(lowering, options.output, options.debug_map, options.verify_debug_map);
     }

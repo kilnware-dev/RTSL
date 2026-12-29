@@ -186,7 +186,7 @@ fn lower_logical(mut lowering_context& context, syntax_node& syntax, typed_value
     append_instruction(@context, opcode::store, context.primitives.void_type, address, left.value, -1, -1);
     i32 condition = left.value;
     if (syntax.operation == token_kind::punc_pipepipe)
-        condition = append_instruction(@context, opcode::logical_not, boolean, condition, -1, -1, -1);
+        { condition = append_instruction(@context, opcode::logical_not, boolean, condition, -1, -1, -1); }
     i32 branch = append_instruction(@context, opcode::branch_false, context.primitives.void_type, condition, -1, -1, -1);
     typed_value right = load_value(@context, lower_expression(@context, syntax.second));
     if (right.type != boolean) {
@@ -219,7 +219,7 @@ fn lower_expression_node(mut lowering_context& context, i32 node) -> typed_value
         case syntax_kind::binary: {
             typed_value left = load_value(@context, lower_expression(@context, syntax.first));
             if (syntax.operation == token_kind::punc_pipepipe || syntax.operation == token_kind::punc_ampersandampersand)
-                return lower_logical(@context, syntax, left);
+                { return lower_logical(@context, syntax, left); }
             typed_value right = load_value(@context, lower_expression(@context, syntax.second));
             context.current_node = node;
             return lower_binary(@context, syntax.operation, left, right);

@@ -29,11 +29,11 @@ export class command_line {
 }
 
 fn valid_identity(std::string_view value) -> bool {
-    if (value.empty()) return false;
+    if (value.empty()) { return false; }
     for (usize index = 0; index < value.size(); ++index) {
         char c = value.data()[index];
         bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-        if (!letter && (index == 0 || c < '0' || c > '9')) return false;
+        if (!letter && (index == 0 || c < '0' || c > '9')) { return false; }
     }
     return true;
 }
@@ -58,12 +58,12 @@ fn parse_generator(usize argc, char** argv) -> command_line {
     };
     if (cli.input.empty() || cli.source.empty() || cli.target.empty() ||
         cli.identity.empty() || cli.declarations.empty() || cli.object.empty())
-        return invalid_command_line("expected exactly one value for each interface generator option");
+        { return invalid_command_line("expected exactly one value for each interface generator option"); }
     if (!valid_identity(cli.identity))
-        return invalid_command_line("invalid interface identity");
+        { return invalid_command_line("invalid interface identity"); }
     if (cli.input == cli.declarations || cli.input == cli.object ||
         cli.source == cli.declarations || cli.source == cli.object || cli.declarations == cli.object)
-        return invalid_command_line("interface generator input and output files must be distinct");
+        { return invalid_command_line("interface generator input and output files must be distinct"); }
 
     command_line result;
     result.input = cli.input.data();
@@ -84,7 +84,7 @@ fn parse_debug_verification(usize argc, char** argv) -> command_line {
         default: return invalid_command_line("expected --verify-debug-map MAP --input SOURCE --artifact IR");
     };
     if (cli.debug_map.empty() || cli.input.empty() || cli.artifact.empty())
-        return invalid_command_line("expected --verify-debug-map MAP --input SOURCE --artifact IR");
+        { return invalid_command_line("expected --verify-debug-map MAP --input SOURCE --artifact IR"); }
     command_line result;
     result.input = cli.input.data();
     result.output = cli.artifact.data();
@@ -95,9 +95,9 @@ fn parse_debug_verification(usize argc, char** argv) -> command_line {
 
 export fn parse_command_line(i32 argc, char** argv) -> command_line {
     if (argc > 1 && std::string_view(argv[1]) == "--generate-interface")
-        return parse_generator((usize)(argc - 1), argv + 1);
+        { return parse_generator((usize)(argc - 1), argv + 1); }
     if (argc > 1 && std::string_view(argv[1]) == "--verify-debug-map")
-        return parse_debug_verification((usize)argc, argv);
+        { return parse_debug_verification((usize)argc, argv); }
 
     std::cli::command<
         std::cli::flag<bool, "--help", "help", false, "-h">,
@@ -122,14 +122,14 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
         return result;
     }
     if (cli.input.empty() || cli.output.empty())
-        return invalid_command_line("an input and output file are required");
+        { return invalid_command_line("an input and output file are required"); }
     if (cli.output.starts_with("-") || (cli.debug_map.data() != nullptr &&
         (cli.debug_map.empty() || cli.debug_map.starts_with("-"))))
-        return invalid_command_line("expected output file after output option");
+        { return invalid_command_line("expected output file after output option"); }
     if (cli.input == cli.output)
-        return invalid_command_line("input and output must be different files");
+        { return invalid_command_line("input and output must be different files"); }
     if (!cli.debug_map.empty() && (cli.input == cli.debug_map || cli.output == cli.debug_map))
-        return invalid_command_line("source, IR, and debug map paths must be different files");
+        { return invalid_command_line("source, IR, and debug map paths must be different files"); }
 
     result.input = cli.input.data();
     result.output = cli.output.data();

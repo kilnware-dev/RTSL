@@ -46,7 +46,7 @@ fn allocate_interface(mut lowering_context& context, i32 function,
 export fn link_stages(mut lowering_context& context) {
     for (i32 index = 0; index < context.ir.functions.size(); ++index) {
         ir_function& vertex = context.ir.functions[index];
-        if (vertex.stage != shader_stage::vertex) continue;
+        if (vertex.stage != shader_stage::vertex) { continue; }
         for (i32 other = 0; other < context.ir.functions.size(); ++other) {
             ir_function& fragment = context.ir.functions[other];
             if (fragment.stage == shader_stage::fragment && fragment.name == vertex.name &&

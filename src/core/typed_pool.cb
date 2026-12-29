@@ -20,7 +20,7 @@ class typed_pool {
     }
 
     fn try_append(mut this) -> discard i32 ! std::allocation_failure | std::overflow {
-        if (this.storage.size() >= (usize)i32::max) raise std::overflow();
+        if (this.storage.size() >= (usize)i32::max) { raise std::overflow(); }
         i32 index = (i32)this.storage.size();
         discard @this.storage.try_append();
         return index;

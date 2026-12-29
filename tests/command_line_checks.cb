@@ -12,23 +12,23 @@ fn command_line_compilation_options() -> void ! command_line_test_failure {
     command_line options = parse_command_line(6, &args[0]);
     if (options.status != command_line_status::valid || !(std::string_view(options.input) == "input.rtsl") ||
         !(std::string_view(options.output) == "output.ir") || !(std::string_view(options.debug_map) == "source.map"))
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     char*[2] help = {"rtslc", "-h"};
     if (parse_command_line(2, &help[0]).status != command_line_status::help)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     char*[6] duplicate = {"rtslc", "input.rtsl", "-o", "output.ir", "--output", "other.ir"};
     if (parse_command_line(6, &duplicate[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     char*[4] missing = {"rtslc", "input.rtsl", "-o", "--debug-map"};
     if (parse_command_line(4, &missing[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
 }
 
 #["test"]
 fn command_line_version() -> void ! command_line_test_failure {
     char*[2] args = {"rtslc", "--version"};
     if (parse_command_line(2, &args[0]).status != command_line_status::version)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
 }
 
 #["test"]
@@ -39,16 +39,16 @@ fn command_line_generator_options() -> void ! command_line_test_failure {
     command_line options = parse_command_line(14, &args[0]);
     if (options.status != command_line_status::valid || !(std::string_view(options.identity) == "shader_1") ||
         !(std::string_view(options.object) == "shader.obj") || !(std::string_view(options.declarations) == "shader.cb"))
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     if (parse_command_line(12, &args[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     args[5] = "bad-name";
     if (parse_command_line(14, &args[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     args[5] = "shader_1";
     args[11] = "original.rtsl";
     if (parse_command_line(14, &args[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
 }
 
 #["test"]
@@ -57,8 +57,8 @@ fn command_line_debug_verification_options() -> void ! command_line_test_failure
     command_line options = parse_command_line(7, &args[0]);
     if (options.status != command_line_status::valid || !options.verify_debug_map ||
         !(std::string_view(options.debug_map) == "source.map") || !(std::string_view(options.output) == "output.ir"))
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
     args[2] = "";
     if (parse_command_line(7, &args[0]).status != command_line_status::invalid)
-        raise command_line_test_failure();
+        { raise command_line_test_failure(); }
 }

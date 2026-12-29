@@ -15,9 +15,9 @@ import <std::error>;
 import <std::string_view>;
 import <clib>;
 fn main(i32 argc, char** argv) -> i32 {
-    if (argc != 3) return 2;
+    if (argc != 3) { return 2; }
     source_file source;
-    if (!read_source(@source, argv[1])) return 2;
+    if (!read_source(@source, argv[1])) { return 2; }
     ir_module ir;
     identifier_table names;
     read_ir(source.contents, @ir, @names ) ?? {
@@ -25,9 +25,9 @@ fn main(i32 argc, char** argv) -> i32 {
         default failure: return 1;
     };
     mut void* output = clib::fopen(argv[2], "wb");
-    if (output == nullptr) return 2;
+    if (output == nullptr) { return 2; }
     bool ok = write_ir(names, ir, output);
     i32 closed = clib::fclose(output);
-    if (!ok || closed != 0) return 2;
+    if (!ok || closed != 0) { return 2; }
     return 0;
 }

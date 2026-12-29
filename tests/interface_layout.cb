@@ -32,15 +32,15 @@ fn interface_layout_consistency() -> void ! interface_layout_test_failure {
         ir.interfaces[i].location = 0;
         ir.interfaces[i].span = 1;
     }
-    if (!valid_interface_layout(ir)) raise interface_layout_test_failure();
+    if (!valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
     ir.interfaces[1].location = 1;
-    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
+    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
     ir.interfaces[0].location = -1;
     ir.interfaces[0].span = 0;
-    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
+    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
     ir.interfaces[0].location = 0;
     ir.interfaces[0].span = 1;
     ir.interfaces[1].location = 0;
     ir.interfaces[1].span = 2;
-    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
+    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
 }

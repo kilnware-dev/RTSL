@@ -54,11 +54,11 @@ fn check_stage(mut lowering_context& context, i32 id) {
     }
     if (function.stage == shader_stage::vertex) {
         if (has_position(context, input) || !has_position(context, function.result))
-            diagnose(@context, "vertex input must be ordinary and result must derive from Position");
+            { diagnose(@context, "vertex input must be ordinary and result must derive from Position"); }
     } else if (function.stage == shader_stage::fragment) {
         ir_type& result = context.ir.types[function.result];
         if (result.kind != type_kind::vector || result.width != 4 ||
-            result.element != context.primitives.floating) diagnose(@context, "fragment result must be vec4");
+            result.element != context.primitives.floating) { diagnose(@context, "fragment result must be vec4"); }
     }
 }
 

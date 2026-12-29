@@ -15,9 +15,9 @@ export enum class native_object_format : u08 {
 
 export fn select_native_object(char* target) -> native_object_format {
     std::string_view triple(target);
-    if (triple == "x86_64-pc-windows-msvc") return native_object_format::coff;
+    if (triple == "x86_64-pc-windows-msvc") { return native_object_format::coff; }
     if (triple == "x86_64-unknown-linux-gnu" || triple == "x86_64-pc-linux-gnu")
-        return native_object_format::elf;
+        { return native_object_format::elf; }
     return native_object_format::unsupported;
 }
 
@@ -42,7 +42,7 @@ fn object_word(mut void* stream, usize value, i32 bytes) {
 }
 
 fn object_zero(mut void* stream, usize count) {
-    for (usize index = 0; index < count; ++index) fputc(0, stream);
+    for (usize index = 0; index < count; ++index) { fputc(0, stream); }
 }
 
 fn object_symbol(mut void* stream, char* identity) {
@@ -185,19 +185,19 @@ fn write_elf_footer(mut void* stream, elf_layout& layout, usize count, char* ide
 }
 
 export fn write_object_header(mut void* stream, native_object_format format, usize count, char* identity) -> bool {
-    if (format == native_object_format::coff) write_coff_header(stream, count);
+    if (format == native_object_format::coff) { write_coff_header(stream, count); }
     else if (format == native_object_format::elf) {
         elf_layout layout = layout_elf(count, identity);
         write_elf_header(stream, layout);
-    } else return false;
+    } else { return false; }
     return artifact_error(stream) == 0;
 }
 
 export fn write_object_footer(mut void* stream, native_object_format format, usize count, char* identity) -> bool {
-    if (format == native_object_format::coff) write_coff_footer(stream, count, identity);
+    if (format == native_object_format::coff) { write_coff_footer(stream, count, identity); }
     else if (format == native_object_format::elf) {
         elf_layout layout = layout_elf(count, identity);
         write_elf_footer(stream, layout, count, identity);
-    } else return false;
+    } else { return false; }
     return artifact_error(stream) == 0;
 }

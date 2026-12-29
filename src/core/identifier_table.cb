@@ -20,7 +20,7 @@ export class identifier_table {
     }
 
     fn try_intern(mut this, std::string_view spelling) -> i32 ! std::allocation_failure | std::overflow {
-        if (this.strings.size() == 0) discard @this.strings.try_append();
+        if (this.strings.size() == 0) { discard @this.strings.try_append(); }
         trie_match<i32> existing = this.symbols.lookup(spelling);
         if (existing.matched) {
             return existing.value;

@@ -242,9 +242,9 @@ fn verify_instruction(ir_module& ir, ir_function& owner, i32 index, i32 function
     }
     opcode operation = instruction.operation;
     if (operation == opcode::literal) {
-        if (!scalar_type(ir, instruction.type) || instruction.a != -1) return false;
+        if (!scalar_type(ir, instruction.type) || instruction.a != -1) { return false; }
         if (ir.types[instruction.type].kind == type_kind::floating)
-            return (instruction.floating_bits & 0x7f800000) != 0x7f800000;
+            { return (instruction.floating_bits & 0x7f800000) != 0x7f800000; }
         return true;
     }
     if (operation == opcode::zero) {
@@ -344,10 +344,10 @@ fn verify_interface(ir_module& ir, i32 function, interface_direction direction,
                     i32 type, mut i32& cursor) -> bool {
     ir_type& entry = ir.types[type];
     i32 count = 1;
-    if (entry.kind == type_kind::record) count = entry.field_count;
+    if (entry.kind == type_kind::record) { count = entry.field_count; }
     i32 location = 0;
     for (i32 index = 0; index < count; ++index) {
-        if (cursor >= ir.interfaces.size()) return false;
+        if (cursor >= ir.interfaces.size()) { return false; }
         ir_interface& interface = ir.interfaces[cursor];
         i32 member = -1;
         i32 member_type = type;
@@ -363,11 +363,11 @@ fn verify_interface(ir_module& ir, i32 function, interface_direction direction,
             }
         }
         if (assigned >= 0 && ir.types[member_type].kind == type_kind::matrix)
-            span = ir.types[member_type].width;
+            { span = ir.types[member_type].width; }
         if (interface.function != function || interface.direction != direction ||
             interface.member != member || interface.type != member_type ||
-            interface.location != assigned || interface.span != span) return false;
-        if (location > i32::max - span) return false;
+            interface.location != assigned || interface.span != span) { return false; }
+        if (location > i32::max - span) { return false; }
         location += span;
         ++cursor;
     }
@@ -378,50 +378,50 @@ fn verify_metadata(ir_module& ir) -> bool {
     mut i32 cursor = 0;
     for (i32 index = 0; index < ir.functions.size(); ++index) {
         ir_function& function = ir.functions[index];
-        if (function.stage == shader_stage::helper) continue;
-        if (function.parameter_count != 1 || !valid_value_type(ir, function.result)) return false;
+        if (function.stage == shader_stage::helper) { continue; }
+        if (function.parameter_count != 1 || !valid_value_type(ir, function.result)) { return false; }
         i32 input = ir.locals[function.first_local].type;
-        if (ir.types[input].kind != type_kind::record) return false;
+        if (ir.types[input].kind != type_kind::record) { return false; }
         for (i32 previous = 0; previous < index; ++previous) {
             ir_function& prior = ir.functions[previous];
-            if (prior.name == function.name && prior.stage == function.stage) return false;
+            if (prior.name == function.name && prior.stage == function.stage) { return false; }
         }
         if (function.stage == shader_stage::vertex) {
-            if (ir.types[function.result].kind != type_kind::record) return false;
+            if (ir.types[function.result].kind != type_kind::record) { return false; }
             i32 positions = 0;
             ir_type& result = ir.types[function.result];
             for (i32 member = 0; member < result.field_count; ++member)
-                if (ir.fields[result.first_field + member].position) ++positions;
-            if (positions != 1) return false;
+                { if (ir.fields[result.first_field + member].position) { ++positions; } }
+            if (positions != 1) { return false; }
         } else {
             ir_type& result = ir.types[function.result];
             if (result.kind != type_kind::vector || result.width != 4 ||
-                ir.types[result.element].kind != type_kind::floating) return false;
+                ir.types[result.element].kind != type_kind::floating) { return false; }
         }
         if (!verify_interface(ir, index, interface_direction::input, input, @cursor) ||
-            !verify_interface(ir, index, interface_direction::output, function.result, @cursor)) return false;
+            !verify_interface(ir, index, interface_direction::output, function.result, @cursor)) { return false; }
     }
-    if (cursor != ir.interfaces.size()) return false;
+    if (cursor != ir.interfaces.size()) { return false; }
     for (i32 index = 0; index < ir.functions.size(); ++index) {
         ir_function& vertex = ir.functions[index];
-        if (vertex.stage != shader_stage::vertex) continue;
+        if (vertex.stage != shader_stage::vertex) { continue; }
         for (i32 other = 0; other < ir.functions.size(); ++other) {
             ir_function& fragment = ir.functions[other];
             if (fragment.stage == shader_stage::fragment && fragment.name == vertex.name &&
-                vertex.result != ir.locals[fragment.first_local].type) return false;
+                vertex.result != ir.locals[fragment.first_local].type) { return false; }
         }
     }
     for (i32 index = 0; index < ir.attributes.size(); ++index) {
         ir_attribute& attribute = ir.attributes[index];
-        if (attribute.owner < 0 || attribute.key <= 0 || attribute.value < 0) return false;
+        if (attribute.owner < 0 || attribute.key <= 0 || attribute.value < 0) { return false; }
         switch (attribute.owner_kind) {
-            case attribute_owner::type: if (attribute.owner >= ir.types.size()) return false; break;
-            case attribute_owner::field: if (attribute.owner >= ir.fields.size()) return false; break;
-            case attribute_owner::uniform: if (attribute.owner >= ir.uniforms.size()) return false; break;
-            case attribute_owner::function: if (attribute.owner >= ir.functions.size()) return false; break;
+            case attribute_owner::type: if (attribute.owner >= ir.types.size()) { return false; } break;
+            case attribute_owner::field: if (attribute.owner >= ir.fields.size()) { return false; } break;
+            case attribute_owner::uniform: if (attribute.owner >= ir.uniforms.size()) { return false; } break;
+            case attribute_owner::function: if (attribute.owner >= ir.functions.size()) { return false; } break;
             default: return false;
         }
-        if (attribute.value != 0 && ir.attribute_values.find(attribute.value).empty()) return false;
+        if (attribute.value != 0 && ir.attribute_values.find(attribute.value).empty()) { return false; }
     }
     return true;
 }

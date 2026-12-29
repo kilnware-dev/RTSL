@@ -140,11 +140,11 @@ fn ir_verifier_finite_floating_literals() -> void ! ir_verifier_test_failure {
     emit(@floating, opcode::literal, 4, -1, -1, -1, -1);
     emit(@floating, opcode::ret, 0, 0, -1, -1, -1);
     floating.instructions[0].floating_bits = 0x80000000;
-    if (!verify_ir(floating)) raise ir_verifier_test_failure(); // negative zero is finite
+    if (!verify_ir(floating)) { raise ir_verifier_test_failure(); } // negative zero is finite
     floating.instructions[0].floating_bits = 0x7f7fffff;
-    if (!verify_ir(floating)) raise ir_verifier_test_failure();
+    if (!verify_ir(floating)) { raise ir_verifier_test_failure(); }
     floating.instructions[0].floating_bits = 0x7f800000;
-    if (verify_ir(floating)) raise ir_verifier_test_failure(); // infinity is not a finite literal
+    if (verify_ir(floating)) { raise ir_verifier_test_failure(); } // infinity is not a finite literal
     floating.instructions[0].floating_bits = 0x7fc00000;
-    if (verify_ir(floating)) raise ir_verifier_test_failure(); // NaN is not a finite literal
+    if (verify_ir(floating)) { raise ir_verifier_test_failure(); } // NaN is not a finite literal
 }

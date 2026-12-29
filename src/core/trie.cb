@@ -39,8 +39,8 @@ class trie {
     }
 
     fn try_insert(mut this, std::string_view key, value_t value) ! std::allocation_failure | std::overflow {
-        if (this.nodes.size() == 0) discard @this.nodes.try_append();
-        if (this.edges.size() == 0) discard @this.edges.try_append();
+        if (this.nodes.size() == 0) { discard @this.nodes.try_append(); }
+        if (this.edges.size() == 0) { discard @this.edges.try_append(); }
         i32 node = 0;
         for (usize index = 0; index < key.size(); ++index) {
             u08 character = (u08)key.data()[index];
@@ -61,7 +61,7 @@ class trie {
 
     fn lookup_longest(this, std::string_view input) -> trie_match<value_t> {
         trie_match<value_t> best;
-        if (this.nodes.size() == 0) return best;
+        if (this.nodes.size() == 0) { return best; }
         i32 node = 0;
         for (usize index = 0; index < input.size(); ++index) {
             node = this.find_child(node, (u08)input.data()[index]);

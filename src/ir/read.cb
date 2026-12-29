@@ -29,14 +29,14 @@ class reader {
 
     fn word(mut this) -> std::string_view ! invalid_artifact | std::allocation_failure | std::overflow {
         while (this.cursor < this.text.size() &&
-            (this.text.data()[this.cursor] == ' ' || this.text.data()[this.cursor] == '\t')) ++this.cursor;
+            (this.text.data()[this.cursor] == ' ' || this.text.data()[this.cursor] == '\t')) { ++this.cursor; }
         usize first = this.cursor;
         while (this.cursor < this.text.size()) {
             char current = this.text.data()[this.cursor];
-            if (current == ' ' || current == '\t' || current == '\n' || current == '\r') break;
+            if (current == ' ' || current == '\t' || current == '\n' || current == '\r') { break; }
             ++this.cursor;
         }
-        if (this.cursor == first) raise invalid_artifact(this.row, "missing row field");
+        if (this.cursor == first) { raise invalid_artifact(this.row, "missing row field"); }
         return std::string_view(this.text.data() + first, this.cursor - first);
     }
 
@@ -44,24 +44,24 @@ class reader {
         std::string_view spelling = @this.word();
         usize index = 0;
         bool negative = spelling.data()[0] == '-';
-        if (negative) ++index;
-        if (index == spelling.size()) raise invalid_artifact(this.row, "expected integer");
+        if (negative) { ++index; }
+        if (index == spelling.size()) { raise invalid_artifact(this.row, "expected integer"); }
         i64 value = 0;
         for (; index < spelling.size(); ++index) {
             char digit = spelling.data()[index];
-            if (digit < '0' || digit > '9') raise invalid_artifact(this.row, "expected integer");
+            if (digit < '0' || digit > '9') { raise invalid_artifact(this.row, "expected integer"); }
             value = value * 10 + (i64)(digit - '0');
-            if (value > (i64)i32::max + 1) raise invalid_artifact(this.row, "integer out of range");
+            if (value > (i64)i32::max + 1) { raise invalid_artifact(this.row, "integer out of range"); }
         }
-        if (negative) value = -value;
+        if (negative) { value = -value; }
         if (value < (i64)i32::min || value > (i64)i32::max)
-            raise invalid_artifact(this.row, "integer out of range");
+            { raise invalid_artifact(this.row, "integer out of range"); }
         return (i32)value;
     }
 
     fn enumeration(mut this, i32 minimum, i32 maximum) -> i32 ! invalid_artifact | std::allocation_failure | std::overflow {
         i32 value = @this.integer();
-        if (value < minimum || value > maximum) raise invalid_artifact(this.row, "invalid enumeration field");
+        if (value < minimum || value > maximum) { raise invalid_artifact(this.row, "invalid enumeration field"); }
         return value;
     }
 
@@ -71,54 +71,54 @@ class reader {
 
     fn name(mut this, mut identifier_table& names, bool allow_absent) -> i32 ! invalid_artifact | std::allocation_failure | std::overflow {
         std::string_view value = @this.word();
-        if (allow_absent && value.equals("-")) return 0;
+        if (allow_absent && value.equals("-")) { return 0; }
         for (usize index = 0; index < value.size(); ++index) {
             char letter = value.data()[index];
             bool valid = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') || letter == '_';
-            if (index != 0 && letter >= '0' && letter <= '9') valid = true;
-            if (!valid) raise invalid_artifact(this.row, "invalid identifier");
+            if (index != 0 && letter >= '0' && letter <= '9') { valid = true; }
+            if (!valid) { raise invalid_artifact(this.row, "invalid identifier"); }
         }
         return @names.try_intern(value);
     }
 
     fn end_row(mut this) ! invalid_artifact | std::allocation_failure | std::overflow {
         while (this.cursor < this.text.size() &&
-            (this.text.data()[this.cursor] == ' ' || this.text.data()[this.cursor] == '\t')) ++this.cursor;
-        if (this.cursor < this.text.size() && this.text.data()[this.cursor] == '\r') ++this.cursor;
-        if (this.cursor == this.text.size()) return;
-        if (this.text.data()[this.cursor] != '\n') raise invalid_artifact(this.row, "unexpected row fields");
+            (this.text.data()[this.cursor] == ' ' || this.text.data()[this.cursor] == '\t')) { ++this.cursor; }
+        if (this.cursor < this.text.size() && this.text.data()[this.cursor] == '\r') { ++this.cursor; }
+        if (this.cursor == this.text.size()) { return; }
+        if (this.text.data()[this.cursor] != '\n') { raise invalid_artifact(this.row, "unexpected row fields"); }
         ++this.cursor;
         ++this.row;
     }
 
     fn expect_id(mut this, i32 size) ! invalid_artifact | std::allocation_failure | std::overflow {
-        if (@this.integer() != size || size == i32::max) raise invalid_artifact(this.row, "nonconsecutive record id");
+        if (@this.integer() != size || size == i32::max) { raise invalid_artifact(this.row, "nonconsecutive record id"); }
     }
 
     fn hex(this, char digit) -> u32 ! invalid_artifact | std::allocation_failure | std::overflow {
-        if (digit >= '0' && digit <= '9') return (u32)(digit - '0');
-        if (digit >= 'a' && digit <= 'f') return (u32)(digit - 'a') + 10;
+        if (digit >= '0' && digit <= '9') { return (u32)(digit - '0'); }
+        if (digit >= 'a' && digit <= 'f') { return (u32)(digit - 'a') + 10; }
         raise invalid_artifact(this.row, "expected lowercase hexadecimal");
     }
 
     fn bits(mut this) -> u32 ! invalid_artifact | std::allocation_failure | std::overflow {
         std::string_view value = @this.word();
-        if (value.size() != 8) raise invalid_artifact(this.row, "expected binary32 bits");
+        if (value.size() != 8) { raise invalid_artifact(this.row, "expected binary32 bits"); }
         u32 bits = 0;
         for (usize index = 0; index < 8; ++index)
-            bits = (bits << 4) | this.hex(value.data()[index]);
-        if ((bits & 0x7f800000) == 0x7f800000) raise invalid_artifact(this.row, "nonfinite binary32 literal");
+            { bits = (bits << 4) | this.hex(value.data()[index]); }
+        if ((bits & 0x7f800000) == 0x7f800000) { raise invalid_artifact(this.row, "nonfinite binary32 literal"); }
         return bits;
     }
 
     fn attribute_value(mut this, mut identifier_table& values) -> i32 ! invalid_artifact | std::allocation_failure | std::overflow {
         std::string_view value = @this.word();
-        if (value.equals("-")) return 0;
-        if (value.size() % 2 != 0) raise invalid_artifact(this.row, "odd attribute hexadecimal length");
+        if (value.equals("-")) { return 0; }
+        if (value.size() % 2 != 0) { raise invalid_artifact(this.row, "odd attribute hexadecimal length"); }
         std::string decoded;
         for (usize index = 0; index < value.size(); index += 2) {
             u32 byte = (this.hex(value.data()[index]) << 4) | this.hex(value.data()[index + 1]);
-            if (byte == 0) raise invalid_artifact(this.row, "invalid attribute source spelling");
+            if (byte == 0) { raise invalid_artifact(this.row, "invalid attribute source spelling"); }
             @decoded.push_back((char)byte) ?? {
                 case void: yield;
                 default failure: raise $failure;
@@ -211,21 +211,21 @@ fn read_instruction(mut reader& input, mut ir_module& ir) ! invalid_artifact | s
     entry.operation = (opcode)@input.enumeration(1, 28);
     entry.type = @input.integer();
     if (entry.operation == opcode::literal) {
-        if (entry.type < 0 || entry.type >= ir.types.size()) raise invalid_artifact(input.row, "invalid literal type");
+        if (entry.type < 0 || entry.type >= ir.types.size()) { raise invalid_artifact(input.row, "invalid literal type"); }
         entry.a = -1;
         switch (ir.types[entry.type].kind) {
             case type_kind::floating: entry.floating_bits = @input.bits(); break;
             case type_kind::signed_integer: entry.integer_value = @input.integer(); break;
             case type_kind::boolean: {
                 std::string_view spelling = @input.word();
-                if (spelling.equals("true")) entry.boolean_value = true;
-                else if (spelling.equals("false")) entry.boolean_value = false;
-                else raise invalid_artifact(input.row, "invalid boolean literal");
+                if (spelling.equals("true")) { entry.boolean_value = true; }
+                else if (spelling.equals("false")) { entry.boolean_value = false; }
+                else { raise invalid_artifact(input.row, "invalid boolean literal"); }
                 break;
             }
             default: raise invalid_artifact(input.row, "unsupported literal type");
         }
-    } else entry.a = @input.integer();
+    } else { entry.a = @input.integer(); }
     entry.b = @input.integer();
     entry.c = @input.integer();
     entry.d = @input.integer();
@@ -235,28 +235,28 @@ fn read_instruction(mut reader& input, mut ir_module& ir) ! invalid_artifact | s
 export fn read_ir(std::string_view text, mut ir_module& ir, mut identifier_table& names) ! invalid_artifact | std::allocation_failure | std::overflow {
     if (ir.types.size() != 0 || ir.fields.size() != 0 || ir.functions.size() != 0 ||
         ir.uniforms.size() != 0 || ir.locals.size() != 0 || ir.interfaces.size() != 0 ||
-        ir.attributes.size() != 0 || ir.instructions.size() != 0) raise invalid_artifact(1, "expected empty IR");
+        ir.attributes.size() != 0 || ir.instructions.size() != 0) { raise invalid_artifact(1, "expected empty IR"); }
     reader input(text);
     std::string_view magic = @input.word();
-    if (!magic.equals("RTSL-IR") || @input.integer() != 2) raise invalid_artifact(1, "unsupported IR version");
+    if (!magic.equals("RTSL-IR") || @input.integer() != 2) { raise invalid_artifact(1, "unsupported IR version"); }
     @input.end_row();
     while (true) {
         std::string_view tag = @input.word();
         if (tag.equals("end")) {
             @input.end_row();
-            if (input.cursor != text.size()) raise invalid_artifact(input.row, "trailing IR content");
-            if (!verify_ir(ir)) raise invalid_artifact(input.row, "invalid typed IR");
+            if (input.cursor != text.size()) { raise invalid_artifact(input.row, "trailing IR content"); }
+            if (!verify_ir(ir)) { raise invalid_artifact(input.row, "invalid typed IR"); }
             return;
         }
-        if (tag.equals("type")) read_type(@input, @ir, @names);
-        else if (tag.equals("field")) read_field(@input, @ir, @names);
-        else if (tag.equals("uniform")) read_uniform(@input, @ir, @names);
-        else if (tag.equals("function")) read_function(@input, @ir, @names);
-        else if (tag.equals("local")) read_local(@input, @ir, @names);
-        else if (tag.equals("interface")) read_interface(@input, @ir);
-        else if (tag.equals("attribute")) read_attribute(@input, @ir, @names);
-        else if (tag.equals("inst")) read_instruction(@input, @ir);
-        else raise invalid_artifact(input.row, "unknown IR row");
+        if (tag.equals("type")) { read_type(@input, @ir, @names); }
+        else if (tag.equals("field")) { read_field(@input, @ir, @names); }
+        else if (tag.equals("uniform")) { read_uniform(@input, @ir, @names); }
+        else if (tag.equals("function")) { read_function(@input, @ir, @names); }
+        else if (tag.equals("local")) { read_local(@input, @ir, @names); }
+        else if (tag.equals("interface")) { read_interface(@input, @ir); }
+        else if (tag.equals("attribute")) { read_attribute(@input, @ir, @names); }
+        else if (tag.equals("inst")) { read_instruction(@input, @ir); }
+        else { raise invalid_artifact(input.row, "unknown IR row"); }
         @input.end_row();
     }
 }
