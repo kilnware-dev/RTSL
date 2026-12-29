@@ -8,6 +8,8 @@ uniform mat4 scene;
 \end{example}
 \provision
 Assigned numbers exposed to host compilation shall agree with those used by the corresponding compiled shader. Descriptor sets are an interface concept for backends that support them, not an OpenGL 3.3 requirement.
+\provision
+For a generated Cinnabar interface, each named uniform exposes its host value type as an alias of the same name within the shader module's \code{rtsl::uniform_types} namespace. Binding and descriptor-set constants remain in \code{rtsl::uniforms} and \code{rtsl::uniform_sets}. The host value type is derived from the uniform's IR type, not the spelling of its name. For example, the \code{scene} uniform above has type \code{f32[16]}, consisting of sixteen contiguous column-major scalar components. The scalar \code{f32} and matrix \code{mat4} uniform representations occupy four and sixty-four bytes respectively. A host value representation does not imply support by every backend or establish the buffer layout of other resource types.
 \begin{openitem}
 Allocation order, location spans, resource classes, resource layouts, cross-stage resource identity and the representation of resource metadata remain to be specified.
 \end{openitem}

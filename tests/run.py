@@ -10,7 +10,7 @@ exe = pathlib.Path(sys.argv[1]).resolve()
 fixtures = pathlib.Path(__file__).parent / "fixtures"
 
 version = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=15)
-assert version.returncode == 0 and version.stdout.strip() == "RTSLC 2026.12B3", version
+assert version.returncode == 0 and version.stdout.strip() == "RTSLC 2026.12B4", version
 
 def run(source, output, success=True):
     result = subprocess.run([str(exe), str(source), "-o", str(output)],
@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory() as path:
                      "Point::normal = 2", "Point::attribute_count = 3",
                      "scalar_f32 = 1", "Point::layout() -> rtsl::layout<Point>",
                      "uniforms::scene = 0", "uniform_sets::scene = 0",
+                     "namespace uniform_types {", "export using scene = f32[16];",
                      "class layout<Point>", "namespace rtsl {", "class vertex_attribute"]:
         assert expected in declaration_text, expected
     assert "export class uniforms {}" in declaration_text

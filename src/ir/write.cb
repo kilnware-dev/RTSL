@@ -481,7 +481,8 @@ fn write_vertex_layout(artifact_writer& writer, identifier_table& names, ir_modu
 
 fn write_uniform_metadata(artifact_writer& writer, identifier_table& names, ir_module& ir) {
     if (ir.uniforms.size() == 0) { return; }
-    // Bindings are derived from IR. No host uniform buffer layout is implied.
+    // Bindings and host value types are derived from the same IR uniform.
+    // Buffer ABI support for those values is determined by the backend.
     writer.text("    namespace rtsl {\n        export class uniforms {}\n        export class uniform_sets {}\n");
     for (i32 index = 0; index < ir.uniforms.size(); ++index) {
         ir_uniform& entry = ir.uniforms[index];
@@ -495,7 +496,16 @@ fn write_uniform_metadata(artifact_writer& writer, identifier_table& names, ir_m
         writer.number(entry.set);
         writer.text(";\n");
     }
-    writer.text("    }\n");
+    writer.text("        namespace uniform_types {\n");
+    for (i32 index = 0; index < ir.uniforms.size(); ++index) {
+        ir_uniform& entry = ir.uniforms[index];
+        writer.text("            export using ");
+        writer.view(names.find(entry.name));
+        writer.text(" = ");
+        write_host_type(writer, names, ir, entry.type);
+        writer.text(";\n");
+    }
+    writer.text("        }\n    }\n");
 }
 
 export fn write_payload_declarations(identifier_table& names, ir_module& ir, mut void* stream,
