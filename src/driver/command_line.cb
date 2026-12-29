@@ -2,6 +2,7 @@ include <std>;
 include <clib>;
 
 import <std::string_view>;
+import <std::cli>;
 import <clib>;
 
 export enum class command_line_status : u08 {
@@ -24,8 +25,7 @@ export class command_line {
     command_line_status status;
 }
 
-fn valid_identity(char* identity) -> bool {
-    std::string_view value(identity);
+fn valid_identity(std::string_view value) -> bool {
     if (value.empty()) return false;
     for (usize index = 0; index < value.size(); ++index) {
         char c = value.data()[index];
@@ -35,156 +35,97 @@ fn valid_identity(char* identity) -> bool {
     return true;
 }
 
-fn parse_generator(i32 argc, char** argv) -> command_line {
+fn invalid_command_line(char* error) -> command_line {
     command_line result;
     result.status = command_line_status::invalid;
-    result.error = "expected exactly one value for each interface generator option";
-    if (argc != 14) return result;
-    for (i32 index = 2; index < argc; index = index + 2) {
-        std::string_view key(argv[index]);
-        char* value = argv[index + 1];
-        if (std::string_view(value).empty()) return result;
-        if (key == "--input" && result.input == nullptr) result.input = value;
-        else if (key == "--source" && result.source == nullptr) result.source = value;
-        else if (key == "--target" && result.target == nullptr) result.target = value;
-        else if (key == "--identity" && result.identity == nullptr) result.identity = value;
-        else if (key == "--declarations" && result.declarations == nullptr) result.declarations = value;
-        else if (key == "--object" && result.object == nullptr) result.object = value;
-        else return result;
-    }
-    if (result.input == nullptr || result.source == nullptr || result.target == nullptr ||
-        result.identity == nullptr || result.declarations == nullptr || result.object == nullptr) return result;
-    if (!valid_identity(result.identity)) {
-        result.error = "invalid interface identity";
-        return result;
-    }
-    std::string_view input(result.input);
-    std::string_view source(result.source);
-    std::string_view declarations(result.declarations);
-    std::string_view object(result.object);
-    if (input == declarations || input == object || source == declarations ||
-        source == object || declarations == object) {
-        result.error = "interface generator input and output files must be distinct";
-        return result;
-    }
-    result.status = command_line_status::valid;
+    result.error = error;
     return result;
 }
 
-fn parse_debug_verification(i32 argc, char** argv) -> command_line {
+fn parse_generator(usize argc, char** argv) -> command_line {
+    std::cli::command<
+        std::cli::option<std::string_view, "--input", "input", true>,
+        std::cli::option<std::string_view, "--source", "source", true>,
+        std::cli::option<std::string_view, "--target", "target", true>,
+        std::cli::option<std::string_view, "--identity", "identity", true>,
+        std::cli::option<std::string_view, "--declarations", "declarations", true>,
+        std::cli::option<std::string_view, "--object", "object", true>
+    > cli(argc, argv) ?? {
+        default: return invalid_command_line("expected exactly one value for each interface generator option");
+    };
+    if (cli.input.empty() || cli.source.empty() || cli.target.empty() ||
+        cli.identity.empty() || cli.declarations.empty() || cli.object.empty())
+        return invalid_command_line("expected exactly one value for each interface generator option");
+    if (!valid_identity(cli.identity))
+        return invalid_command_line("invalid interface identity");
+    if (cli.input == cli.declarations || cli.input == cli.object ||
+        cli.source == cli.declarations || cli.source == cli.object || cli.declarations == cli.object)
+        return invalid_command_line("interface generator input and output files must be distinct");
+
     command_line result;
-    result.status = command_line_status::invalid;
-    result.error = "expected --verify-debug-map MAP --input SOURCE --artifact IR";
-    if (argc != 7) {
-        return result;
-    }
-    result.debug_map = argv[2];
-    for (i32 index = 3; index < argc; index += 2) {
-        std::string_view key(argv[index]);
-        if (std::string_view(argv[index + 1]).empty()) {
-            return result;
-        }
-        if (key == "--input" && result.input == nullptr) {
-            result.input = argv[index + 1];
-        } else if (key == "--artifact" && result.output == nullptr) {
-            result.output = argv[index + 1];
-        } else {
-            return result;
-        }
-    }
-    if (std::string_view(result.debug_map).empty() || result.input == nullptr || result.output == nullptr) {
-        return result;
-    }
+    result.input = cli.input.data();
+    result.source = cli.source.data();
+    result.target = cli.target.data();
+    result.identity = cli.identity.data();
+    result.declarations = cli.declarations.data();
+    result.object = cli.object.data();
+    return result;
+}
+
+fn parse_debug_verification(usize argc, char** argv) -> command_line {
+    std::cli::command<
+        std::cli::option<std::string_view, "--verify-debug-map", "debug_map", true>,
+        std::cli::option<std::string_view, "--input", "input", true>,
+        std::cli::option<std::string_view, "--artifact", "artifact", true>
+    > cli(argc, argv) ?? {
+        default: return invalid_command_line("expected --verify-debug-map MAP --input SOURCE --artifact IR");
+    };
+    if (cli.debug_map.empty() || cli.input.empty() || cli.artifact.empty())
+        return invalid_command_line("expected --verify-debug-map MAP --input SOURCE --artifact IR");
+    command_line result;
+    result.input = cli.input.data();
+    result.output = cli.artifact.data();
+    result.debug_map = cli.debug_map.data();
     result.verify_debug_map = true;
-    result.status = command_line_status::valid;
     return result;
 }
 
 export fn parse_command_line(i32 argc, char** argv) -> command_line {
     if (argc > 1 && std::string_view(argv[1]) == "--generate-interface")
-        return parse_generator(argc, argv);
-    if (argc > 1 && std::string_view(argv[1]) == "--verify-debug-map") {
-        return parse_debug_verification(argc, argv);
-    }
+        return parse_generator((usize)(argc - 1), argv + 1);
+    if (argc > 1 && std::string_view(argv[1]) == "--verify-debug-map")
+        return parse_debug_verification((usize)argc, argv);
+
+    std::cli::command<
+        std::cli::flag<bool, "--help", "help", false, "-h">,
+        std::cli::option<std::string_view, "--output", "output", false, "-o">,
+        std::cli::option<std::string_view, "--debug-map", "debug_map">,
+        std::cli::positional<std::string_view, "input", false>
+    > cli((usize)argc, argv) ?? {
+        case std::cli::unknown_option: return invalid_command_line("unknown option");
+        case std::cli::duplicate_option: return invalid_command_line("repeated option");
+        case std::cli::missing_argument: return invalid_command_line("missing option value");
+        case std::cli::unexpected_argument: return invalid_command_line("expected exactly one input file");
+        default: return invalid_command_line("invalid command line");
+    };
     command_line result;
-    std::string_view short_output("-o");
-    std::string_view long_output("--output");
-    std::string_view short_help("-h");
-    std::string_view long_help("--help");
-    std::string_view end_options("--");
-    std::string_view option_prefix("-");
-    bool options = true;
-
-    for (i32 index = 1; index < argc; ++index) {
-        std::string_view argument(argv[index]);
-        if (options && argument.equals(end_options)) {
-            options = false;
-            continue;
-        }
-        if (options && (argument.equals(short_help) || argument.equals(long_help))) {
-            result.status = command_line_status::help;
-            return result;
-        }
-        if (options && (argument.equals(short_output) || argument.equals(long_output))) {
-            if (result.output != nullptr || index + 1 >= argc) {
-                result.status = command_line_status::invalid;
-                result.error = "missing or repeated output option";
-                return result;
-            }
-            std::string_view value(argv[index + 1]);
-            if (value.empty() || value.starts_with(option_prefix)) {
-                result.status = command_line_status::invalid;
-                result.error = "expected output file after output option";
-                return result;
-            }
-            ++index;
-            result.output = argv[index];
-            continue;
-        }
-        if (options && argument == "--debug-map") {
-            if (result.debug_map != nullptr || index + 1 >= argc) {
-                result.status = command_line_status::invalid;
-                result.error = "missing or repeated debug map option";
-                return result;
-            }
-            std::string_view value(argv[index + 1]);
-            if (value.empty() || value.starts_with(option_prefix)) {
-                result.status = command_line_status::invalid;
-                result.error = "expected file after debug map option";
-                return result;
-            }
-            result.debug_map = argv[++index];
-            continue;
-        }
-        if (options && argument.starts_with(option_prefix)) {
-            result.status = command_line_status::invalid;
-            result.error = "unknown option";
-            return result;
-        }
-        if (argument.empty() || result.input != nullptr) {
-            result.status = command_line_status::invalid;
-            result.error = "expected exactly one input file";
-            return result;
-        }
-        result.input = argv[index];
-    }
-
-    if (result.input == nullptr || result.output == nullptr) {
-        result.status = command_line_status::invalid;
-        result.error = "an input and output file are required";
+    if (cli.help) {
+        result.status = command_line_status::help;
         return result;
     }
-    std::string_view input(result.input);
-    std::string_view output(result.output);
-    if (input.equals(output)) {
-        result.status = command_line_status::invalid;
-        result.error = "input and output must be different files";
-    }
-    if (result.debug_map != nullptr && (input == std::string_view(result.debug_map) ||
-            output == std::string_view(result.debug_map))) {
-        result.status = command_line_status::invalid;
-        result.error = "source, IR, and debug map paths must be different files";
-    }
+    if (cli.input.empty() || cli.output.empty())
+        return invalid_command_line("an input and output file are required");
+    if (cli.output.starts_with("-") || (cli.debug_map.data() != nullptr &&
+        (cli.debug_map.empty() || cli.debug_map.starts_with("-"))))
+        return invalid_command_line("expected output file after output option");
+    if (cli.input == cli.output)
+        return invalid_command_line("input and output must be different files");
+    if (!cli.debug_map.empty() && (cli.input == cli.debug_map || cli.output == cli.debug_map))
+        return invalid_command_line("source, IR, and debug map paths must be different files");
+
+    result.input = cli.input.data();
+    result.output = cli.output.data();
+    result.debug_map = cli.debug_map.data();
     return result;
 }
 
