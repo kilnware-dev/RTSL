@@ -32,7 +32,7 @@ extern "C" fn remove(char* path) -> discard i32;
 
 fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> i32 {
     if (!valid_interface_names(source.identifiers, ir)) {
-        clib::puts("cannot generate interface: reserved __rtsl_ name");
+        clib::puts("cannot generate interface: shader name collides with generated interface metadata");
         return 1;
     }
     if (!valid_interface_layout(ir)) {

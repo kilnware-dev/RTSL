@@ -1,9 +1,12 @@
 include "ir/module.cb";
 include "ir/write.cb";
 include "core/typed_pool.cb";
+include "core/identifier_table.cb";
 import "ir/module.cb";
 import "ir/write.cb";
 import "core/typed_pool.cb";
+import "core/identifier_table.cb";
+import <std::string_view>;
 
 class interface_layout_test_failure {}
 
@@ -43,4 +46,38 @@ fn interface_layout_consistency() -> void ! interface_layout_test_failure {
     ir.interfaces[1].location = 0;
     ir.interfaces[1].span = 2;
     if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
+}
+
+#["test"]
+fn interface_metadata_name_collisions() -> void ! interface_layout_test_failure {
+    identifier_table names;
+    ir_module ir;
+    discard @ir.types.append();
+    ir.types[0].kind = type_kind::floating;
+    discard @ir.types.append();
+    ir.types[1].kind = type_kind::record;
+    ir.types[1].name = @names.intern(std::string_view("Point"));
+    ir.types[1].first_field = 0;
+    ir.types[1].field_count = 1;
+    discard @ir.fields.append();
+    ir.fields[0].type = 0;
+    ir.fields[0].name = @names.intern(std::string_view("position"));
+    discard @ir.locals.append();
+    ir.locals[0].type = 1;
+    discard @ir.functions.append();
+    ir.functions[0].stage = shader_stage::vertex;
+    ir.functions[0].first_local = 0;
+    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.types[1].name = @names.intern(std::string_view("rtsl"));
+    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.types[1].name = @names.intern(std::string_view("bytes"));
+    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.types[1].name = @names.intern(std::string_view("__rtsl_Point"));
+    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.fields[0].name = @names.intern(std::string_view("layout"));
+    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.fields[0].name = @names.intern(std::string_view("attribute_count"));
+    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    ir.functions[0].stage = shader_stage::fragment;
+    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
 }

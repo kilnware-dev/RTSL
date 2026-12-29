@@ -55,16 +55,21 @@ with tempfile.TemporaryDirectory() as path:
         f'    extern "C" const u08[{len(first)}] {native_symbol};\n'
         f"    export const u08[{len(first)}]& bytes = {native_symbol};\n")
     for expected in ["export class Point", "Point::position = 0", "Point::color = 1",
-                     "Point::normal = 2", "Point::__rtsl_attribute_count = 3",
-                     "__rtsl_scalar_f32 = 1", "Point::__rtsl_layout()",
-                     "__rtsl_uniforms::scene = 0", "__rtsl_uniform_sets::scene = 0"]:
+                     "Point::normal = 2", "Point::attribute_count = 3",
+                     "scalar_f32 = 1", "Point::layout() -> rtsl::layout<Point>",
+                     "uniforms::scene = 0", "uniform_sets::scene = 0",
+                     "class layout<Point>", "namespace rtsl {", "class vertex_attribute"]:
         assert expected in declaration_text, expected
-    assert "export class __rtsl_uniforms {}" in declaration_text
+    assert "export class uniforms {}" in declaration_text
+    assert "__rtsl_" not in declaration_text
     # Reserved generated names and unsupported vertex formats are explicit errors;
     # ordinary shader compilation is still allowed.
     for source_text, diagnostic in [
-        ((fixtures / "triangle.rtsl").read_text().replace("Point", "__rtsl_Point"),
-         b"reserved __rtsl_ name"),
+        ((fixtures / "triangle.rtsl").read_text().replace("Point", "rtsl"),
+         b"shader name collides with generated interface metadata"),
+        ((fixtures / "triangle.rtsl").read_text().replace("position;", "layout;", 1)
+             .replace("point.position", "point.layout"),
+         b"shader name collides with generated interface metadata"),
         ((fixtures / "triangle.rtsl").read_text().replace("vec3 position;", "i32 position;", 1)
              .replace("vec4(point.position, 1.0)", "vec4(0.0, 0.0, 0.0, 1.0)"),
          b"unsupported or inconsistent host vertex layout"),
