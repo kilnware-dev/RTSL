@@ -25,6 +25,13 @@ fn command_line_compilation_options() -> void ! command_line_test_failure {
 }
 
 #["test"]
+fn command_line_version() -> void ! command_line_test_failure {
+    char*[2] args = {"rtslc", "--version"};
+    if (parse_command_line(2, &args[0]).status != command_line_status::version)
+        raise command_line_test_failure();
+}
+
+#["test"]
 fn command_line_generator_options() -> void ! command_line_test_failure {
     char*[14] args = {"rtslc", "--generate-interface", "--target", "x86_64-pc-windows-msvc",
         "--identity", "shader_1", "--input", "input.rtsl", "--source", "original.rtsl",

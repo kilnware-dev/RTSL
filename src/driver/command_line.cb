@@ -8,8 +8,11 @@ import <clib>;
 export enum class command_line_status : u08 {
     valid,
     help,
-    invalid
+    invalid,
+    version
 }
+
+meta const char* rtslc_version = "RTSLC 2026.12B1";
 
 export class command_line {
     char* input;
@@ -98,6 +101,7 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
 
     std::cli::command<
         std::cli::flag<bool, "--help", "help", false, "-h">,
+        std::cli::flag<bool, "--version", "version">,
         std::cli::option<std::string_view, "--output", "output", false, "-o">,
         std::cli::option<std::string_view, "--debug-map", "debug_map">,
         std::cli::positional<std::string_view, "input", false>
@@ -111,6 +115,10 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
     command_line result;
     if (cli.help) {
         result.status = command_line_status::help;
+        return result;
+    }
+    if (cli.version) {
+        result.status = command_line_status::version;
         return result;
     }
     if (cli.input.empty() || cli.output.empty())
@@ -129,12 +137,17 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
     return result;
 }
 
+export fn print_version() {
+    clib::puts(rtslc_version);
+}
+
 export fn print_usage() {
     clib::puts("Usage: rtslc [options] input.rtsl");
     clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
     clib::puts("  --debug-map FILE     Create an RTSD1 sidecar (both outputs must be new).");
     clib::puts("       rtslc --verify-debug-map MAP --input SOURCE --artifact IR");
     clib::puts("  -h, --help           Show this help.");
+    clib::puts("  --version            Show the RTSLC release version.");
     clib::puts("       rtslc --generate-interface --input SNAPSHOT --source PATH");
     clib::puts("             --target TRIPLE --identity NAME --declarations FILE --object FILE");
 }

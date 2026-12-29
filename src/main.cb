@@ -13,6 +13,10 @@ fn main(i32 argc, char** argv) -> i32 {
             print_usage();
             return 0;
         }
+        case command_line_status::version: {
+            print_version();
+            return 0;
+        }
         case command_line_status::invalid: {
             clib::puts(options.error);
             print_usage();

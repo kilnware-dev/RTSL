@@ -9,6 +9,9 @@ import tempfile
 exe = pathlib.Path(sys.argv[1]).resolve()
 fixtures = pathlib.Path(__file__).parent / "fixtures"
 
+version = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=15)
+assert version.returncode == 0 and version.stdout.strip() == "RTSLC 2026.12B1", version
+
 def run(source, output, success=True):
     result = subprocess.run([str(exe), str(source), "-o", str(output)],
                             capture_output=True, text=True, timeout=15)
