@@ -43,6 +43,7 @@
     <Reference Include="System.Core" />
     <Reference Include="System.ComponentModel.Composition" />
     <Compile Include="LanguageClient.cs" />
+    <Compile Include="SemanticClassifier.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <None Include="source.extension.vsixmanifest">
       <SubType>Designer</SubType>

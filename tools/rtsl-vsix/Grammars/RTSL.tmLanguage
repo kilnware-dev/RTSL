@@ -26,68 +26,6 @@
 			<key>end</key>
 			<string>\*/</string>
 		</dict>
-		<dict>
-			<key>name</key>
-			<string>string.quoted.double.rtsl</string>
-			<key>begin</key>
-			<string>"</string>
-			<key>end</key>
-			<string>"</string>
-			<key>patterns</key>
-			<array>
-				<dict>
-					<key>name</key>
-					<string>constant.character.escape.rtsl</string>
-					<key>match</key>
-					<string>\\.</string>
-				</dict>
-			</array>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>constant.language.rtsl</string>
-			<key>match</key>
-			<string>\b(?:true|false)\b</string>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>storage.type.rtsl</string>
-			<key>match</key>
-			<string>\b(?:void|bool|i32|u32|f32|char|dchar|f64|i08|i16|i64|i128|ptrdiff|u08|u16|u64|u128|usize|wchar|vec|vec2|vec3|vec4|mat4)\b</string>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>keyword.control.rtsl</string>
-			<key>match</key>
-			<string>\b(?:class|struct|fn|uniform|return|if|else|while|abandon|abstract|auto|break|case|concept|const|continue|default|delete|discard|do|dynamic|enum|export|extern|fallthrough|final|for|implicit|import|include|meta|module|mut|namespace|new|operator|override|private|protected|public|raise|requires|shared|switch|template|this|thread_local|typename|union|using|var|virtual|yield|emit)\b</string>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>constant.numeric.rtsl</string>
-			<key>match</key>
-			<string>\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?)\b</string>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>meta.attribute.rtsl</string>
-			<key>begin</key>
-			<string>#\[</string>
-			<key>end</key>
-			<string>\]</string>
-			<key>patterns</key>
-			<array>
-				<dict>
-					<key>include</key>
-					<string>$self</string>
-				</dict>
-			</array>
-		</dict>
-		<dict>
-			<key>name</key>
-			<string>keyword.operator.rtsl</string>
-			<key>match</key>
-			<string>-&gt;|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||[=&lt;&gt;+*/!\-]</string>
-		</dict>
 	</array>
 </dict>
 </plist>

@@ -54,11 +54,46 @@ fn publish_diagnostics(std::string_view uri, std::string_view version,
     write_frame(std::string_view(output));
 }
 
-fn publish_document(lsp_document& document) {
+// VS's standard LSP integration does not consume all semantic token kinds.
+// Opt in to an explicit snapshot packet; ordinary clients keep standard LSP.
+fn semantic_fingerprint(std::string_view text) -> u64 {
+    mut u64 value = 14695981039346656037;
+    for (usize index = 0; index < text.size(); ++index) {
+        value = (value ^ (u64)(u08)text.data()[index]) * 1099511628211;
+    }
+    return value;
+}
+
+fn publish_tokens(lsp_document& document) {
+    std::string tokens;
+    analyze_tokens(@tokens, std::string_view(document.text));
+    std::string output;
+    json_append(@output, "{\"jsonrpc\":\"2.0\",\"method\":\"rtsl/semanticTokens\",\"params\":{\"uri\":");
+    json_string(@output, std::string_view(document.uri));
+    json_append(@output, ",\"version\":");
+    json_append(@output, std::string_view(document.version));
+    json_append(@output, ",\"fingerprint\":\"");
+    json_number(@output, (usize)semantic_fingerprint(std::string_view(document.text)));
+    json_append(@output, "\",\"legend\":[\"keyword\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"number\",\"string\",\"operator\",\"decorator\",\"controlKeyword\"],\"tokens\":");
+    json_append(@output, std::string_view(tokens));
+    json_append(@output, "}}");
+    write_frame(std::string_view(output));
+}
+
+fn publish_closed_tokens(std::string_view uri) {
+    std::string output;
+    json_append(@output, "{\"jsonrpc\":\"2.0\",\"method\":\"rtsl/semanticTokens\",\"params\":{\"uri\":");
+    json_string(@output, uri);
+    json_append(@output, ",\"closed\":true}}");
+    write_frame(std::string_view(output));
+}
+
+fn publish_document(lsp_document& document, bool visual_studio) {
     std::string diagnostics;
     analyze_diagnostics(@diagnostics, std::string_view(document.text));
     publish_diagnostics(std::string_view(document.uri), std::string_view(document.version),
                         std::string_view(diagnostics));
+    if (visual_studio) { publish_tokens(document); }
 }
 
 fn valid_string(json_document& message, i32 node) -> bool {
@@ -75,7 +110,7 @@ fn set_snapshot(mut lsp_document& document, json_document& message, i32 text, i3
     }
 }
 
-fn open_document(mut document_store& store, json_document& message, i32 document) {
+fn open_document(mut document_store& store, json_document& message, i32 document, bool visual_studio) {
     i32 uri = message.member(document, "uri");
     i32 text = message.member(document, "text");
     if (!valid_string(message, uri) || !valid_string(message, text)) { return; }
@@ -86,10 +121,10 @@ fn open_document(mut document_store& store, json_document& message, i32 document
     if (store.find(message.string(uri)) >= 0) { return; }
     i32 index = @store.open(message.string(uri));
     set_snapshot(@store.entries[index], message, text, version, version_number);
-    publish_document(store.entries[index]);
+    publish_document(store.entries[index], visual_studio);
 }
 
-fn change_document(mut document_store& store, json_document& message, i32 document, i32 params) {
+fn change_document(mut document_store& store, json_document& message, i32 document, i32 params, bool visual_studio) {
     i32 uri = message.member(document, "uri");
     if (!valid_string(message, uri)) { return; }
     i32 index = store.find(message.string(uri));
@@ -111,15 +146,16 @@ fn change_document(mut document_store& store, json_document& message, i32 docume
     }
     if (text == 0) { return; }
     set_snapshot(@store.entries[index], message, text, version, version_number);
-    publish_document(store.entries[index]);
+    publish_document(store.entries[index], visual_studio);
 }
 
-fn close_document(mut document_store& store, json_document& message, i32 document) {
+fn close_document(mut document_store& store, json_document& message, i32 document, bool visual_studio) {
     i32 uri = message.member(document, "uri");
     if (!valid_string(message, uri)) { return; }
     i32 index = store.find(message.string(uri));
     if (index >= 0) { @store.close(index); }
     publish_diagnostics(message.string(uri), std::string_view(), "[]");
+    if (visual_studio) { publish_closed_tokens(message.string(uri)); }
 }
 
 fn document_symbols(document_store& store, json_document& message, i32 document,
@@ -159,6 +195,7 @@ fn document_tokens(document_store& store, json_document& message, i32 document,
 class server_state {
     document_store documents;
     bool initialized;
+    bool visual_studio;
     bool shutdown;
     bool exit;
 }
@@ -196,7 +233,11 @@ fn dispatch_message(mut server_state& server, json_document& message) {
     }
     if (name.equals("initialize") && request && !server.initialized) {
         server.initialized = true;
-        reply(request_id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"documentSymbolProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"number\",\"string\",\"operator\",\"decorator\"],\"tokenModifiers\":[]},\"full\":true}},\"serverInfo\":{\"name\":\"RTSL\"}}");
+        i32 options = message.member(params, "initializationOptions");
+        i32 visual_studio = message.member(options, "rtslVisualStudio");
+        server.visual_studio = message.nodes[visual_studio].kind == json_kind::boolean &&
+            message.raw(visual_studio).equals("true");
+        reply(request_id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"documentSymbolProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"number\",\"string\",\"operator\",\"decorator\",\"controlKeyword\"],\"tokenModifiers\":[]},\"full\":true}},\"serverInfo\":{\"name\":\"RTSL\"}}");
         return;
     }
     if (!server.initialized) {
@@ -210,11 +251,11 @@ fn dispatch_message(mut server_state& server, json_document& message) {
     }
     i32 document = message.member(params, "textDocument");
     if (name.equals("textDocument/didOpen") && !request) {
-        open_document(@server.documents, message, document);
+        open_document(@server.documents, message, document, server.visual_studio);
     } else if (name.equals("textDocument/didChange") && !request) {
-        change_document(@server.documents, message, document, params);
+        change_document(@server.documents, message, document, params, server.visual_studio);
     } else if (name.equals("textDocument/didClose") && !request) {
-        close_document(@server.documents, message, document);
+        close_document(@server.documents, message, document, server.visual_studio);
     } else if (name.equals("textDocument/documentSymbol") && request) {
         document_symbols(server.documents, message, document, request_id);
     } else if (name.equals("textDocument/semanticTokens/full") && request) {

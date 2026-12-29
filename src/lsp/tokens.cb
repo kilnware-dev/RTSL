@@ -37,12 +37,28 @@ enum class highlight : u08 {
     string,
     operation,
     decorator,
+    control_keyword,
     none
 }
 
 fn lexical_highlight(token& entry, native_types& natives) -> highlight {
     token_kind kind = entry.kind;
     switch (kind) {
+        case token_kind::kw_return: fallthrough;
+        case token_kind::kw_if: fallthrough;
+        case token_kind::kw_else: fallthrough;
+        case token_kind::kw_while: fallthrough;
+        case token_kind::kw_do: fallthrough;
+        case token_kind::kw_for: fallthrough;
+        case token_kind::kw_switch: fallthrough;
+        case token_kind::kw_case: fallthrough;
+        case token_kind::kw_default: fallthrough;
+        case token_kind::kw_break: fallthrough;
+        case token_kind::kw_continue: fallthrough;
+        case token_kind::kw_fallthrough: fallthrough;
+        case token_kind::kw_discard: fallthrough;
+        case token_kind::kw_yield: fallthrough;
+        case token_kind::kw_emit: return highlight::control_keyword;
         case token_kind::integer: fallthrough;
         case token_kind::floating: return highlight::number;
         case token_kind::string_literal: return highlight::string;
@@ -132,6 +148,14 @@ fn classify_declarations(mut typed_pool<highlight>& classifications, source_file
                 mark_token(@classifications, source, node.token_index, node.name, highlight::variable);
                 break;
             }
+            case syntax_kind::call: {
+                // A native constructor carries a parsed type. Ordinary
+                // calls have the callee immediately before their opening '('.
+                if (node.type == 0) {
+                    mark_token(@classifications, source, node.token_index - 1, node.name, highlight::function);
+                }
+                break;
+            }
             case syntax_kind::attribute: {
                 mark_token(@classifications, source, node.token_index, node.name, highlight::decorator);
                 break;
@@ -161,6 +185,26 @@ export fn analyze_tokens(mut std::string& output, std::string_view text) {
         classifications[entry] = lexical_highlight(source.tokens[index], syntax.natives);
     }
     if (lexed) { classify_declarations(@classifications, source, syntax.tree); }
+    // Attributes are one visual category, including their bracketed values.
+    // Only closed attribute lists are colored; an unfinished list must not
+    // accidentally classify the remaining document as an attribute.
+    for (i32 index = 0; index + 1 < source.tokens.size(); ++index) {
+        if (source.tokens[index].kind != token_kind::punc_hash ||
+            source.tokens[index + 1].kind != token_kind::punc_lbracket) { continue; }
+        i32 end = index + 2;
+        while (end < source.tokens.size()) {
+            token_kind kind = source.tokens[end].kind;
+            if (kind == token_kind::punc_rbracket || kind == token_kind::punc_lbrace ||
+                kind == token_kind::punc_semicolon || kind == token_kind::end_of_file) { break; }
+            ++end;
+        }
+        if (end < source.tokens.size() && source.tokens[end].kind == token_kind::punc_rbracket) {
+            for (i32 item = index; item <= end; ++item) {
+                classifications[item] = highlight::decorator;
+            }
+            index = end;
+        }
+    }
 
     json_append(@output, "{\"data\":[");
     lsp_position_cursor cursor;

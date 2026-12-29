@@ -34,12 +34,12 @@ namespace RTSL.Tools
 
         public string Name => "RTSL Language Services";
         public IEnumerable<string> ConfigurationSections => null;
-        public object InitializationOptions => null;
+        public object InitializationOptions => new { rtslVisualStudio = true };
         public IEnumerable<string> FilesToWatch => null;
         public bool ShowNotificationOnInitializeFailed => true;
         public event AsyncEventHandler<EventArgs> StartAsync;
         public event AsyncEventHandler<EventArgs> StopAsync;
-        public object CustomMessageTarget => null;
+        public object CustomMessageTarget { get; } = new SemanticNotifications();
         public object MiddleLayer => null;
 
         internal static string FindServer()
@@ -76,6 +76,7 @@ namespace RTSL.Tools
             lock (gate)
             {
                 Stop(process);
+                SemanticNotifications.Reset();
                 var executable = FindServer();
                 var next = new Process
                 {
@@ -119,7 +120,14 @@ namespace RTSL.Tools
             lock (gate) attached = process;
             connection.Disconnected += (_, __) =>
             {
-                lock (gate) Stop(attached);
+                lock (gate)
+                {
+                    if (ReferenceEquals(process, attached))
+                    {
+                        Stop(attached);
+                        SemanticNotifications.Reset();
+                    }
+                }
             };
             return Task.CompletedTask;
         }
@@ -170,7 +178,11 @@ namespace RTSL.Tools
 
         public void Dispose()
         {
-            lock (gate) Stop(process);
+            lock (gate)
+            {
+                Stop(process);
+                SemanticNotifications.Reset();
+            }
         }
     }
 }

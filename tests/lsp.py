@@ -178,7 +178,8 @@ try:
     names = set(highlighted(source, tokens, legend))
     for value in (("uniform", "keyword"), ("mat4", "type"), ("Point", "type"),
                   ("main", "function"), ("position", "property"), ("point", "parameter"),
-                  ("stage", "decorator"), ("1.0", "number")):
+                  ("stage", "decorator"), ("vertex", "decorator"), ("#", "decorator"),
+                  ("dot", "function"), ("if", "controlKeyword"), ("return", "controlKeyword"), ("1.0", "number")):
         assert value in names, (value, names)
 
     # Multiple open documents have independent snapshots and diagnostics.
@@ -247,6 +248,46 @@ try:
 
     assert client.request("shutdown", "done")["result"] is None
     assert client.request("textDocument/documentSymbol", 12, params)["error"]["code"] == -32600
+    client.notify("exit")
+    client.stop()
+finally:
+    client.abort()
+
+# Visual Studio opts in to native semantic snapshots. Verify the packet
+# matches the ordinary request, has a precise UTF-8 snapshot fingerprint,
+# and is explicitly cleared on close. Standard LSP clients see no extras.
+client = Client()
+try:
+    response = client.request("initialize", 1, {"initializationOptions": {"rtslVisualStudio": True}})
+    legend = response["result"]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
+    uri = "file:///shader.rtsl"
+    params = {"textDocument": text_document(uri)}
+    source = "/* 😀 */\r\n" + (fixtures / "triangle.rtsl").read_text()
+    did_open(client, uri, source)
+    assert diagnostics(client, uri, 1) == []
+    packet = client.read()
+    assert packet["method"] == "rtsl/semanticTokens"
+    tokens = packet["params"]
+    assert tokens["uri"] == uri and tokens["version"] == 1 and tokens["legend"] == legend
+    value = 14695981039346656037
+    for byte in source.encode("utf-8"):
+        value = ((value ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    assert tokens["fingerprint"] == str(value)
+    assert tokens["tokens"] == client.request("textDocument/semanticTokens/full", 2, params)["result"]
+    colors = set(highlighted(source, tokens["tokens"], legend))
+    for value in (("if", "controlKeyword"), ("return", "controlKeyword"),
+                  ("main", "function"), ("dot", "function"),
+                  ("stage", "decorator"), ("vertex", "decorator")):
+        assert value in colors, (value, colors)
+
+    did_change(client, uri, source.replace("light", "brightness"), 2)
+    assert diagnostics(client, uri, 2) == []
+    changed = client.read()["params"]
+    assert changed["version"] == 2 and changed["fingerprint"] != tokens["fingerprint"]
+    client.notify("textDocument/didClose", params)
+    assert diagnostics(client, uri, None) == []
+    assert client.read()["params"] == {"uri": uri, "closed": True}
+    assert client.request("shutdown", 3)["result"] is None
     client.notify("exit")
     client.stop()
 finally:
