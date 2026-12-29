@@ -1,4 +1,4 @@
-RTSL IR 2 -- typed binary32 literal payloads
+RTSL IR 3 -- typed attribute data and binary32 literal payloads
 
 This is a backend-independent, textual intermediate representation, not
 GLSL, SPIR-V, machine code, or a Cinnabar semantic interface. It is an
@@ -20,7 +20,7 @@ Rows
 ----
 
 ASCII, one row per line, whitespace separated. A file begins with
-"RTSL-IR 2" and ends with "end". IDs are zero-based, -1 means absent.
+"RTSL-IR 3" and ends with "end". IDs are zero-based, -1 means absent.
 Names are identifiers or "-" for anonymous types. The serialized file
 does not require the original source or an external string table.
 
@@ -56,16 +56,22 @@ interface FUNCTION DIRECTION MEMBER TYPE LOCATION SPAN
     initial linker requires identical vertex result and fragment input
     record types, so their ordinary varying locations agree.
 
-attribute OWNER_KIND OWNER KEY VALUE
+attribute OWNER_KIND OWNER KEY VALUE_KIND VALUE
     OWNER_KIND: 0 type, 1 field, 2 uniform, 3 function.
-    VALUE is lowercase hexadecimal of the exact source spelling of the
-    value (including quotes and any intervening whitespace), or "-" for
-    a present key without a value. An absent key has no row.
-    The initial frontend preserves occurrence order, including repeated
-    unknown keys. It accepts identifiers, quoted strings, and decimal
-    integer/floating values, optionally signed for numeric values.
-    Only a function's stage attribute is interpreted. There is no schema.
-    Compile-time introspection and CBI retention are future work.
+    KEY is lowercase hexadecimal of the decoded string bytes.
+    VALUE_KIND: 0 null, 1 string, 2 integer, 3 floating, 4 Boolean.
+    VALUE is lowercase hexadecimal of the value's bytes. "-" denotes an
+    empty byte sequence in either KEY or VALUE. Kind 0 requires "-" and
+    denotes a present key without a value. Kind 1 contains decoded string
+    bytes (including empty or zero bytes); kinds 2 and 3 contain signed or
+    unsigned decimal literal text without inter-token whitespace; kind 4
+    contains ASCII "true" or "false". Numeric kinds are distinguished even
+    when their data may otherwise resemble string content.
+    An absent key has no row. Occurrence order, including repeated unknown
+    keys, is preserved. Only a function's decoded "stage" key with string
+    value "vertex" or "fragment" is interpreted. There is no schema for
+    unknown attributes. Compile-time introspection and CBI retention are
+    future work.
 
 inst ID OPCODE TYPE A B C D
     ID also identifies the result of an instruction producing a value or

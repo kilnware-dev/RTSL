@@ -1,11 +1,13 @@
-// Canonical RTSL-IR 2 reader. Names and attribute spellings are owned by
+// Canonical RTSL-IR 3 reader. Names and decoded metadata are owned by
 // interning; no dependency on source tokens or on the input view lifetime.
 include "ir/module.cb";
+include "core/attribute.cb";
 include "ir/verify.cb";
 include "core/identifier_table.cb";
 include "core/typed_pool.cb";
 include <std>;
 import "ir/module.cb";
+import "core/attribute.cb";
 import "ir/verify.cb";
 import "core/identifier_table.cb";
 import "core/typed_pool.cb";
@@ -111,14 +113,12 @@ class reader {
         return bits;
     }
 
-    fn attribute_value(mut this, mut identifier_table& values) -> i32 ! invalid_artifact | std::allocation_failure | std::overflow {
-        std::string_view value = @this.word();
-        if (value.equals("-")) { return 0; }
-        if (value.size() % 2 != 0) { raise invalid_artifact(this.row, "odd attribute hexadecimal length"); }
+    fn metadata_bytes(this, mut identifier_table& values, std::string_view encoded) -> i32 ! invalid_artifact | std::allocation_failure | std::overflow {
+        if (encoded.equals("-")) { return @values.try_intern(std::string_view()); }
+        if (encoded.size() % 2 != 0) { raise invalid_artifact(this.row, "odd metadata hexadecimal length"); }
         std::string decoded;
-        for (usize index = 0; index < value.size(); index += 2) {
-            u32 byte = (this.hex(value.data()[index]) << 4) | this.hex(value.data()[index + 1]);
-            if (byte == 0) { raise invalid_artifact(this.row, "invalid attribute source spelling"); }
+        for (usize index = 0; index < encoded.size(); index += 2) {
+            u32 byte = (this.hex(encoded.data()[index]) << 4) | this.hex(encoded.data()[index + 1]);
             @decoded.push_back((char)byte) ?? {
                 case void: yield;
                 default failure: raise $failure;
@@ -126,6 +126,7 @@ class reader {
         }
         return @values.try_intern(decoded);
     }
+
 }
 
 fn read_type(mut reader& input, mut ir_module& ir, mut identifier_table& names) ! invalid_artifact | std::allocation_failure | std::overflow {
@@ -195,13 +196,20 @@ fn read_interface(mut reader& input, mut ir_module& ir) ! invalid_artifact | std
     entry.span = @input.integer();
 }
 
-fn read_attribute(mut reader& input, mut ir_module& ir, mut identifier_table& names) ! invalid_artifact | std::allocation_failure | std::overflow {
+fn read_attribute(mut reader& input, mut ir_module& ir) ! invalid_artifact | std::allocation_failure | std::overflow {
     i32 id = @ir.attributes.try_append();
     mut ir_attribute& entry = ir.attributes[id];
     entry.owner_kind = (attribute_owner)@input.enumeration(0, 3);
     entry.owner = @input.integer();
-    entry.key = @input.name(@names, false);
-    entry.value = @input.attribute_value(@ir.attribute_values);
+    std::string_view key = @input.word();
+    entry.key = input.metadata_bytes(@ir.attribute_keys, key);
+    entry.value_kind = (attribute_value_kind)@input.enumeration(0, 4);
+    std::string_view data = @input.word();
+    if (entry.value_kind == attribute_value_kind::null_value) {
+        if (!data.equals("-")) { raise invalid_artifact(input.row, "null metadata has a payload"); }
+    } else {
+        entry.value = input.metadata_bytes(@ir.attribute_values, data);
+    }
 }
 
 fn read_instruction(mut reader& input, mut ir_module& ir) ! invalid_artifact | std::allocation_failure | std::overflow {
@@ -238,7 +246,7 @@ export fn read_ir(std::string_view text, mut ir_module& ir, mut identifier_table
         ir.attributes.size() != 0 || ir.instructions.size() != 0) { raise invalid_artifact(1, "expected empty IR"); }
     reader input(text);
     std::string_view magic = @input.word();
-    if (!magic.equals("RTSL-IR") || @input.integer() != 2) { raise invalid_artifact(1, "unsupported IR version"); }
+    if (!magic.equals("RTSL-IR") || @input.integer() != 3) { raise invalid_artifact(1, "unsupported IR version"); }
     @input.end_row();
     while (true) {
         std::string_view tag = @input.word();
@@ -254,7 +262,7 @@ export fn read_ir(std::string_view text, mut ir_module& ir, mut identifier_table
         else if (tag.equals("function")) { read_function(@input, @ir, @names); }
         else if (tag.equals("local")) { read_local(@input, @ir, @names); }
         else if (tag.equals("interface")) { read_interface(@input, @ir); }
-        else if (tag.equals("attribute")) { read_attribute(@input, @ir, @names); }
+        else if (tag.equals("attribute")) { read_attribute(@input, @ir); }
         else if (tag.equals("inst")) { read_instruction(@input, @ir); }
         else { raise invalid_artifact(input.row, "unknown IR row"); }
         @input.end_row();

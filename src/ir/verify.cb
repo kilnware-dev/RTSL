@@ -1,7 +1,9 @@
 include "ir/module.cb";
+include "core/attribute.cb";
 include "core/typed_pool.cb";
 
 import "ir/module.cb";
+import "core/attribute.cb";
 import "core/typed_pool.cb";
 include "core/identifier_table.cb";
 include <std>;
@@ -9,7 +11,7 @@ import "core/identifier_table.cb";
 import <std::limits>;
 import <std::string_view>;
 
-// Verify the typed v1 IR independently of lowering. Validate pools and
+// Verify the typed IR independently of lowering. Validate pools and
 // ranges before using any IDs as selectors, then check every instruction.
 fn valid_type(ir_module& ir, i32 type) -> bool {
     return type >= 0 && type < ir.types.size();
@@ -413,7 +415,7 @@ fn verify_metadata(ir_module& ir) -> bool {
     }
     for (i32 index = 0; index < ir.attributes.size(); ++index) {
         ir_attribute& attribute = ir.attributes[index];
-        if (attribute.owner < 0 || attribute.key <= 0 || attribute.value < 0) { return false; }
+        if (attribute.owner < 0 || !ir.attribute_keys.contains(attribute.key) || attribute.value < 0) { return false; }
         switch (attribute.owner_kind) {
             case attribute_owner::type: if (attribute.owner >= ir.types.size()) { return false; } break;
             case attribute_owner::field: if (attribute.owner >= ir.fields.size()) { return false; } break;
@@ -421,7 +423,25 @@ fn verify_metadata(ir_module& ir) -> bool {
             case attribute_owner::function: if (attribute.owner >= ir.functions.size()) { return false; } break;
             default: return false;
         }
-        if (attribute.value != 0 && ir.attribute_values.find(attribute.value).empty()) { return false; }
+        if (attribute.value_kind == attribute_value_kind::null_value) {
+            if (attribute.value != 0) { return false; }
+        } else {
+            if (!ir.attribute_values.contains(attribute.value)) { return false; }
+            std::string_view value = ir.attribute_values.find(attribute.value);
+            switch (attribute.value_kind) {
+                case attribute_value_kind::string_value: break;
+                case attribute_value_kind::integer_value: fallthrough;
+                case attribute_value_kind::floating_value: {
+                    if (!attribute_number_valid(value, attribute.value_kind)) { return false; }
+                    break;
+                }
+                case attribute_value_kind::boolean_value: {
+                    if (!value.equals("true") && !value.equals("false")) { return false; }
+                    break;
+                }
+                default: return false;
+            }
+        }
     }
     return true;
 }

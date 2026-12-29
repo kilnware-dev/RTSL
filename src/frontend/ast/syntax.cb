@@ -1,7 +1,9 @@
 include "core/typed_pool.cb";
+include "core/attribute.cb";
 include "frontend/token.cb";
 
 import "core/typed_pool.cb";
+import "core/attribute.cb";
 import "frontend/token.cb";
 
 export enum class syntax_kind : u08 {
@@ -40,6 +42,8 @@ export class syntax_node {
     i32 third;
     i32 next;
     i32 attributes;
+    i32 attribute_key;
+    attribute_value_kind attribute_kind;
     i32 type;
     i32 value_first;
     i32 value_count;

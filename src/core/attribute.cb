@@ -1,0 +1,41 @@
+include <std>;
+import <std::string_view>;
+
+// The kind is part of the serialized metadata, independent of its bytes.
+export enum class attribute_value_kind : u08 {
+    null_value,
+    string_value,
+    integer_value,
+    floating_value,
+    boolean_value
+}
+
+fn attribute_digit(char value) -> bool {
+    return value >= '0' && value <= '9';
+}
+
+export fn attribute_number_valid(std::string_view text, attribute_value_kind kind) -> bool {
+    usize index = 0;
+    if (text.empty()) { return false; }
+    if (text.data()[0] == '+' || text.data()[0] == '-') { ++index; }
+    usize start = index;
+    while (index < text.size() && attribute_digit(text.data()[index])) { ++index; }
+    if (index == start) { return false; }
+    bool floating = false;
+    if (index < text.size() && text.data()[index] == '.') {
+        floating = true;
+        ++index;
+        while (index < text.size() && attribute_digit(text.data()[index])) { ++index; }
+    }
+    if (index < text.size() && (text.data()[index] == 'e' || text.data()[index] == 'E')) {
+        floating = true;
+        ++index;
+        if (index < text.size() && (text.data()[index] == '+' || text.data()[index] == '-')) { ++index; }
+        start = index;
+        while (index < text.size() && attribute_digit(text.data()[index])) { ++index; }
+        if (index == start) { return false; }
+    }
+    if (index != text.size()) { return false; }
+    if (kind == attribute_value_kind::integer_value) { return !floating; }
+    return kind == attribute_value_kind::floating_value && floating;
+}

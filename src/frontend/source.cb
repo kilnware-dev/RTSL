@@ -24,6 +24,7 @@ extern "C" fn fgetc(mut void* stream) -> i32;
 export class source_file {
     std::string contents;
     identifier_table identifiers;
+    identifier_table strings;
     typed_pool<token> tokens;
 
     fn view(this, source_span span) -> std::string_view {

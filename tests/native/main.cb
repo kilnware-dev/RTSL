@@ -166,7 +166,7 @@ fn main(i32 argc, char** argv) -> i32 {
     if (result != 0) { return result; }
     result = branch_test(std::string_view(branch_artifact));
     if (result != 0) { return result; }
-    result = reject("RTSL-IR 2\nend\n", native_error::invalid_artifact);
+    result = reject("RTSL-IR 3\nend\n", native_error::invalid_artifact);
     if (result != 0) { return result; }
     if (rtsl_llvm_test_compilations() != compiled + 4 || rtsl_llvm_test_destructions() != destroyed + 4) {
         return 102;

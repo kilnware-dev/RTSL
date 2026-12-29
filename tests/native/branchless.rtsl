@@ -1,5 +1,5 @@
 struct Input { vec3 left; vec3 right; };
-#[stage : fragment]
+#["stage": "fragment"]
 fn main(Input input) -> vec4 {
     bool eq = input.left.x == input.right.x;
     bool ne = input.left.x != input.right.x;

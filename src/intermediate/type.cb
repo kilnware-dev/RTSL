@@ -58,9 +58,6 @@ export fn initialize_types(mut lowering_context& context, mut source_file& sourc
     context.primitives.signed_integer = primitive(@context, @source, "i32", type_kind::signed_integer);
     context.primitives.unsigned_integer = primitive(@context, @source, "u32", type_kind::unsigned_integer);
     context.primitives.floating = primitive(@context, @source, "f32", type_kind::floating);
-    context.symbols.stage = @source.identifiers.intern(std::string_view("stage"));
-    context.symbols.vertex = @source.identifiers.intern(std::string_view("vertex"));
-    context.symbols.fragment = @source.identifiers.intern(std::string_view("fragment"));
     context.symbols.position = @source.identifiers.intern(std::string_view("position"));
     context.symbols.position_type = @source.identifiers.intern(std::string_view("Position"));
     i32 x = @source.identifiers.intern(std::string_view("x"));

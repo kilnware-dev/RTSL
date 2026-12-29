@@ -29,7 +29,7 @@ fn signed_product(i32 a, i32 b) -> i32 {
     return a * b;
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn signed_arithmetic(SignedInput input) -> vec4 {
     i32 result;
     if (input.mode == 0) {
@@ -56,7 +56,7 @@ fn signed_arithmetic(SignedInput input) -> vec4 {
     return vec4(mark(result == input.expected));
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn unsigned_arithmetic(UnsignedInput input) -> vec4 {
     u32 result;
     if (input.mode == 0) {
@@ -80,7 +80,7 @@ fn unsigned_arithmetic(UnsignedInput input) -> vec4 {
     return vec4(mark(result == input.expected));
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn signed_vector(SignedInput input) -> vec4 {
     vec<2, i32> result;
     if (input.mode == 0) {
@@ -116,7 +116,7 @@ fn signed_vector(SignedInput input) -> vec4 {
     return vec4(mark(result.x == input.expected_pair.x), mark(result.y == input.expected_pair.y), 1.0, 1.0);
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn unsigned_vector(UnsignedInput input) -> vec4 {
     vec<2, u32> result;
     if (input.mode == 0) {
@@ -152,7 +152,7 @@ fn unsigned_vector(UnsignedInput input) -> vec4 {
     return vec4(mark(result.x == input.expected_pair.x), mark(result.y == input.expected_pair.y), 1.0, 1.0);
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn signed_order(SignedInput input) -> vec4 {
     if (input.mode == 0) {
         return vec4(mark(input.a < input.b), mark(input.a <= input.b),
@@ -161,7 +161,7 @@ fn signed_order(SignedInput input) -> vec4 {
     return vec4(mark(input.a == input.b), mark(input.a != input.b), 1.0, 1.0);
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn unsigned_order(UnsignedInput input) -> vec4 {
     if (input.mode == 0) {
         return vec4(mark(input.a < input.b), mark(input.a <= input.b),
@@ -170,7 +170,7 @@ fn unsigned_order(UnsignedInput input) -> vec4 {
     return vec4(mark(input.a == input.b), mark(input.a != input.b), 1.0, 1.0);
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn signed_sum(SignedInput input) -> vec4 {
     i32 counter = input.a;
     i32 sum = 0;

@@ -1,4 +1,4 @@
-RTSL-IR 2
+RTSL-IR 3
 type 0 0 -1 0 - -1 0 0
 type 1 1 -1 0 - -1 0 0
 type 2 2 -1 0 - -1 0 0
@@ -15,7 +15,7 @@ local 0 value 4 1
 local 1 input 7 1
 interface 1 0 1 4 0 1
 interface 1 1 -1 5 0 1
-attribute 3 1 stage 667261676d656e74
+attribute 3 1 7374616765 1 667261676d656e74
 inst 0 3 4 0 -1 -1 -1
 inst 1 6 4 0 -1 -1 -1
 inst 2 25 0 1 -1 -1 -1

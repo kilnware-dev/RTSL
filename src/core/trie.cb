@@ -63,6 +63,10 @@ class trie {
         trie_match<value_t> best;
         if (this.nodes.size() == 0) { return best; }
         i32 node = 0;
+        if (this.nodes[0].terminal) {
+            best.matched = true;
+            best.value = this.nodes[0].value;
+        }
         for (usize index = 0; index < input.size(); ++index) {
             node = this.find_child(node, (u08)input.data()[index]);
             if (node == 0) {

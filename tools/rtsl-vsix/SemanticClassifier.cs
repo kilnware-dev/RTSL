@@ -169,7 +169,7 @@ namespace RTSL.Tools
                 case "variable": classification = "cppLocalVariable"; fallback = "identifier"; break;
                 case "parameter": classification = "cppParameter"; fallback = "identifier"; break;
                 case "property": classification = "cppMemberField"; fallback = "identifier"; break;
-                case "decorator": classification = fallback = "string"; break;
+                case "decorator": classification = fallback = "operator"; break;
                 case "keyword": case "number": case "string": case "operator":
                     classification = fallback = token; break;
                 default: return null;

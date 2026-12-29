@@ -36,9 +36,6 @@ export class primitive_ids {
 }
 
 export class reserved_symbols {
-    i32 stage;
-    i32 vertex;
-    i32 fragment;
     i32 position;
     i32 position_type;
     i32 dot;

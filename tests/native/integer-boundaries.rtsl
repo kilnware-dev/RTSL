@@ -10,7 +10,7 @@ struct IntegerVertex : Position {
     i32 value;
 };
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn bool_input(BoolInput input) -> vec4 {
     if (input.flag) {
         return vec4(1.0);
@@ -18,7 +18,7 @@ fn bool_input(BoolInput input) -> vec4 {
     return vec4(0.0);
 }
 
-#[stage : vertex]
+#["stage": "vertex"]
 fn integer_output(FloatInput input) -> IntegerVertex {
     IntegerVertex result;
     result.position = vec4(input.value);

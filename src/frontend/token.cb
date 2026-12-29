@@ -116,4 +116,5 @@ export class token {
     token_kind kind;
     source_span span;
     i32 symbol;
+    i32 string_value;
 }

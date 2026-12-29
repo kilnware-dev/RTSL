@@ -3,25 +3,47 @@
 \begin{grammarcode}
 attribute specifier = "#", "[", attribute,
                       {",", attribute}, "]";
-attribute = identifier, [":", attribute value];
-attribute value = <???>;
+
+attribute = string literal, [":", attribute value];
+
+attribute value = string literal | numeric attribute value |
+                  "true" | "false";
+
+numeric attribute value = ["+" | "-"],
+                          (decimal integer | decimal floating);
+
+decimal integer = decimal digit, {decimal digit};
+
+decimal floating = decimal integer, ".", {decimal digit}, [exponent] |
+                   decimal integer, exponent;
+
+exponent = ("e" | "E"), ["+" | "-"], decimal integer;
+
+decimal digit = "0" | "1" | "2" | "3" | "4" |
+                "5" | "6" | "7" | "8" | "9";
 \end{grammarcode}
 \provision
-An attribute associates an identifier key with a value on a declaration. A key without an explicit value has the value null. Attribute values may include identifiers, numbers and strings. Attribute keys require no prior declaration and introduce no reserved bare identifiers.
+An attribute associates a decoded string key with metadata on a declaration. A string-valued attribute uses a quoted string literal as its value, not an identifier. A key without an explicit value has the value null. Numeric and Boolean literals retain their respective value categories and are not strings. Bare identifier keys and bare identifier values are not accepted in this subset. Neither a key nor a string value requires a declaration, participates in identifier lookup, or introduces a reserved name.
 \begin{example}
 \begin{cbcode}
-#[stage : vertex]
-#[example]
-#[custom : 42, name : "sample"]
+#["stage": "vertex"]
+
+#["example"]
+
+#["custom": 42, "name": "sample", "enabled": true]
 \end{cbcode}
 \end{example}
+
+\provision
+A metadata string literal is delimited by double quotation marks and has the simple, octal, hexadecimal and universal-character escape syntax of an ordinary narrow Cinnabar string literal. An unescaped line terminator is not permitted. A simple, octal or hexadecimal byte escape shall represent a byte value; an octal escape consumes at most three digits and a hexadecimal escape consumes all immediately following hexadecimal digits. A universal-character escape uses four hexadecimal digits after \code{u} or eight after \code{U}, denotes a Unicode scalar and is encoded as UTF-8. Invalid escapes are ill-formed. The compiler compares string-valued metadata by decoded contents, not by source spelling. An empty string is distinct from a null value.
+
 \subsection{Semantics and Introspection}
 \provision
 The presence of an attribute with a null value is distinct from the absence of that attribute. An absent key is not an implicit entry with a null value.
 \provision
-Attributes are available for compile-time introspection and may be inspected by the compiler. An attribute is not rejected merely because its key is unknown or its placement or value has no compiler-defined interpretation. No attribute declaration or schema is required.
+An attribute is not rejected merely because its decoded key is unknown or its placement or value has no compiler-defined interpretation. No attribute declaration or schema is required. Compiler-defined interpretations operate on the decoded key and the value's category and contents, independently of any declarations with matching names.
 \provision
-Attributes are retained in semantic interfaces. The attribute model is intended to be shared with Cinnabar.
+The current typed shader IR retains attribute occurrence order, decoded string keys and distinct null, string, integer, floating-point and Boolean value categories. Numeric values are represented by their decimal literal text with any sign adjacent to its digits, without inter-token whitespace; the present compiler does not evaluate arbitrary numeric metadata. Unknown repeated keys are retained in occurrence order.
 \begin{openitem}
-The complete value grammar, identifier resolution within values, repeated keys, permitted attachment positions and introspection syntax remain to be specified. The interpretation of attributes by particular language facilities is distinct from the validity of the attribute itself.
+Additional value forms, the final repeated-key and attachment rules, compile-time introspection syntax and CBI retention remain to be specified. The interpretation of attributes by particular language facilities is distinct from the validity of the attribute itself.
 \end{openitem}

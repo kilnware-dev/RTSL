@@ -1,4 +1,4 @@
-RTSL-IR 2
+RTSL-IR 3
 type 0 0 -1 0 - -1 0 0
 type 1 1 -1 0 - -1 0 0
 type 2 2 -1 0 - -1 0 0
@@ -13,7 +13,7 @@ function 0 main 2 5 0 1 1 0 4
 local 0 input 7 1
 interface 0 0 1 4 0 1
 interface 0 1 -1 5 0 1
-attribute 3 0 stage 667261676d656e74
+attribute 3 0 7374616765 1 667261676d656e74
 inst 0 1 4 3f800000 -1 -1 -1
 inst 1 9 5 0 -1 -1 -1
 inst 2 23 0 2 -1 -1 -1

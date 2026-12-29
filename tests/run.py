@@ -10,7 +10,7 @@ exe = pathlib.Path(sys.argv[1]).resolve()
 fixtures = pathlib.Path(__file__).parent / "fixtures"
 
 version = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=15)
-assert version.returncode == 0 and version.stdout.strip() == "RTSLC 2026.12B2", version
+assert version.returncode == 0 and version.stdout.strip() == "RTSLC 2026.12B3", version
 
 def run(source, output, success=True):
     result = subprocess.run([str(exe), str(source), "-o", str(output)],
@@ -20,7 +20,7 @@ def run(source, output, success=True):
         assert not output.exists(), "failed compilation created an artifact"
         return []
     rows = [line.split() for line in output.read_text().splitlines()]
-    assert rows[0] == ["RTSL-IR", "2"] and rows[-1] == ["end"]
+    assert rows[0] == ["RTSL-IR", "3"] and rows[-1] == ["end"]
     return rows
 
 with tempfile.TemporaryDirectory() as path:
@@ -137,12 +137,21 @@ with tempfile.TemporaryDirectory() as path:
     rows = run(fixtures / "helpers.rtsl", out)
     assert any(r[0] == "inst" and r[2] == "26" for r in rows), "missing helper call"
     assert any(r[0] == "inst" and r[2] == "23" for r in rows), "missing loop branch"
-    assert ["attribute", "3", "0", "enabled", "-"] in rows
-    assert any(r[0] == "attribute" and r[1] == "1" and r[3] == "custom"
-               and bytes.fromhex(r[4]) == b"42" for r in rows)
-    for r in rows:
-        if r[0] == "attribute" and r[3] == "label":
-            assert bytes.fromhex(r[4]) == b'"input record"'
+    def decoded(field):
+        return b"" if field == "-" else bytes.fromhex(field)
+    attributes = {(r[1], r[2], decoded(r[3])): (int(r[4]), decoded(r[5]))
+                  for r in rows if r[0] == "attribute"}
+    assert attributes[("3", "0", b"enabled")] == (0, b"")
+    assert attributes[("3", "0", b"custom")] == (1, b"arbitrary")
+    assert attributes[("3", "0", b"with spaces")] == (1, b"a\0b")
+    assert attributes[("3", "0", b"")] == (1, b"")
+    assert attributes[("3", "0", b"signed")] == (2, b"-42")
+    assert attributes[("3", "0", b"number")] == (3, b"+1.25e-2")
+    assert attributes[("3", "0", b"bool")] == (4, b"true")
+    assert attributes[("3", "0", b"stage note")] == (1, "line\n☃".encode())
+    assert any(k[0] == "1" and k[2] == b"custom" and v == (2, b"42")
+               for k, v in attributes.items())
+    assert any(k[2] == b"label" and v == (1, b"input record") for k, v in attributes.items())
     out.unlink()
     large = path / "large.rtsl"
     large.write_text("// " + "x" * 100_000 + "\n" + (fixtures / "triangle.rtsl").read_text())
@@ -205,14 +214,19 @@ with tempfile.TemporaryDirectory() as path:
         "fn broken() -> vec3 { return vec3(1.0, 2.0); }",
         "fn broken() -> f32 { f32 v; if (1) { v = 0.0; } return v; }",
         "uniform f32 x; fn broken() -> f32 { x = 1.0; return x; }",
-        "#[stage : geometry] fn main() {}",
+        '#["stage": "geometry"] fn main() {}',
+        '#[stage: vertex] fn main() {}',
+        '#["stage": vertex] fn main() {}',
+        '#["stage": 1] fn main() {}',
+        '#["stage": -"vertex"] fn main() {}',
+        r'#["bad\q"] fn main() {}',
         "struct A { vec3 x; vec4 x; }",
         "/* unterminated",
         "fn broken() -> f32 { return 1.0e; }",
         "fn broken() -> f32 { return " + "(" * 160 + "1.0" + ")" * 160 + "; }",
         "struct Base { vec3 color; }; struct V : Position { vec3 color; }; "
-        "#[stage : vertex] fn main(Base x) -> V { V v; return v; } "
-        "#[stage : fragment] fn main(Base x) -> vec4 { return vec4(x.color, 1.0); }",
+        '#["stage": "vertex"] fn main(Base x) -> V { V v; return v; } '
+        '#["stage": "fragment"] fn main(Base x) -> vec4 { return vec4(x.color, 1.0); }' ,
     ]
     for source in invalid:
         bad = path / "bad.rtsl"

@@ -156,10 +156,6 @@ fn classify_declarations(mut typed_pool<highlight>& classifications, source_file
                 }
                 break;
             }
-            case syntax_kind::attribute: {
-                mark_token(@classifications, source, node.token_index, node.name, highlight::decorator);
-                break;
-            }
             default: break;
         }
     }
@@ -185,9 +181,9 @@ export fn analyze_tokens(mut std::string& output, std::string_view text) {
         classifications[entry] = lexical_highlight(source.tokens[index], syntax.natives);
     }
     if (lexed) { classify_declarations(@classifications, source, syntax.tree); }
-    // Attributes are one visual category, including their bracketed values.
-    // Only closed attribute lists are colored; an unfinished list must not
-    // accidentally classify the remaining document as an attribute.
+    // Attribute punctuation gets its own category. Quoted data remains
+    // string literals; numeric and Boolean values retain lexical categories.
+    // Incomplete lists must not classify unrelated following source.
     for (i32 index = 0; index + 1 < source.tokens.size(); ++index) {
         if (source.tokens[index].kind != token_kind::punc_hash ||
             source.tokens[index + 1].kind != token_kind::punc_lbracket) { continue; }
@@ -200,7 +196,12 @@ export fn analyze_tokens(mut std::string& output, std::string_view text) {
         }
         if (end < source.tokens.size() && source.tokens[end].kind == token_kind::punc_rbracket) {
             for (i32 item = index; item <= end; ++item) {
-                classifications[item] = highlight::decorator;
+                token_kind kind = source.tokens[item].kind;
+                if (kind == token_kind::punc_hash || kind == token_kind::punc_lbracket ||
+                    kind == token_kind::punc_rbracket || kind == token_kind::punc_colon ||
+                    kind == token_kind::punc_comma) {
+                    classifications[item] = highlight::decorator;
+                }
             }
             index = end;
         }

@@ -1,0 +1,114 @@
+include <std>;
+include <clib>;
+import <std::string>;
+import <std::string_view>;
+import <std::error>;
+import <clib>;
+
+// String literals in metadata are decoded bytes, independent of name lookup.
+fn append_byte(mut std::string& output, u08 byte) {
+    @output.push_back((char)byte) ?? {
+        case void: yield;
+        default: clib::abort(); yield;
+    };
+}
+
+fn hex_value(char byte) -> i32 {
+    if (byte >= '0' && byte <= '9') { return (i32)(byte - '0'); }
+    if (byte >= 'a' && byte <= 'f') { return (i32)(byte - 'a') + 10; }
+    if (byte >= 'A' && byte <= 'F') { return (i32)(byte - 'A') + 10; }
+    return -1;
+}
+
+fn append_scalar(mut std::string& output, u32 scalar) -> bool {
+    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) { return false; }
+    if (scalar < 0x80) {
+        append_byte(@output, (u08)scalar);
+    } else if (scalar < 0x800) {
+        append_byte(@output, (u08)(0xc0 | (scalar >> 6)));
+        append_byte(@output, (u08)(0x80 | (scalar & 0x3f)));
+    } else if (scalar < 0x10000) {
+        append_byte(@output, (u08)(0xe0 | (scalar >> 12)));
+        append_byte(@output, (u08)(0x80 | ((scalar >> 6) & 0x3f)));
+        append_byte(@output, (u08)(0x80 | (scalar & 0x3f)));
+    } else {
+        append_byte(@output, (u08)(0xf0 | (scalar >> 18)));
+        append_byte(@output, (u08)(0x80 | ((scalar >> 12) & 0x3f)));
+        append_byte(@output, (u08)(0x80 | ((scalar >> 6) & 0x3f)));
+        append_byte(@output, (u08)(0x80 | (scalar & 0x3f)));
+    }
+    return true;
+}
+
+export fn decode_string(std::string_view spelling, mut std::string& output) -> bool {
+    if (spelling.size() < 2 || spelling.data()[0] != '"' ||
+        spelling.data()[spelling.size() - 1] != '"') { return false; }
+    usize end = spelling.size() - 1;
+    usize index = 1;
+    while (index < end) {
+        u08 byte = (u08)spelling.data()[index++];
+        if (byte == 10 || byte == 13) { return false; }
+        if (byte != 92) {
+            append_byte(@output, byte);
+            continue;
+        }
+        if (index >= end) { return false; }
+        char escape = spelling.data()[index++];
+        switch (escape) {
+            case '"': fallthrough;
+            case '\'': fallthrough;
+            case '?': fallthrough;
+            case '\\': byte = (u08)escape; break;
+            case 'a': byte = 7; break;
+            case 'b': byte = 8; break;
+            case 'f': byte = 12; break;
+            case 'n': byte = 10; break;
+            case 'r': byte = 13; break;
+            case 't': byte = 9; break;
+            case 'v': byte = 11; break;
+            case 'x': {
+                u32 value = 0;
+                usize first = index;
+                while (index < end) {
+                    i32 digit = hex_value(spelling.data()[index]);
+                    if (digit < 0) { break; }
+                    if (value > 15) { return false; }
+                    value = value * 16 + (u32)digit;
+                    ++index;
+                }
+                if (index == first || value > 255) { return false; }
+                byte = (u08)value;
+                break;
+            }
+            case 'u': fallthrough;
+            case 'U': {
+                usize count = 8;
+                if (escape == 'u') { count = 4; }
+                if (count > end - index) { return false; }
+                u32 scalar = 0;
+                for (usize digit_index = 0; digit_index < count; ++digit_index) {
+                    i32 digit = hex_value(spelling.data()[index++]);
+                    if (digit < 0) { return false; }
+                    scalar = (scalar << 4) | (u32)digit;
+                }
+                if (!append_scalar(@output, scalar)) { return false; }
+                continue;
+            }
+            default: {
+                if (escape < '0' || escape > '7') { return false; }
+                u32 value = (u32)(escape - '0');
+                for (usize count = 1; count < 3 && index < end; ++count) {
+                    char digit = spelling.data()[index];
+                    if (digit < '0' || digit > '7') { break; }
+                    value = value * 8 + (u32)(digit - '0');
+                    ++index;
+                }
+                if (value > 255) { return false; }
+                byte = (u08)value;
+                break;
+            }
+        }
+        append_byte(@output, byte);
+    }
+    return true;
+}

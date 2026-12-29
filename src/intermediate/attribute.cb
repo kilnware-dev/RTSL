@@ -2,6 +2,7 @@ include "ir/module.cb";
 include "frontend/ast/syntax.cb";
 include "intermediate/context.cb";
 include "core/typed_pool.cb";
+include "core/attribute.cb";
 include "frontend/source.cb";
 include "frontend/token.cb";
 include "core/identifier_table.cb";
@@ -12,11 +13,15 @@ import "intermediate/context.cb";
 import "frontend/ast/syntax.cb";
 import "ir/module.cb";
 import "core/typed_pool.cb";
+import "core/attribute.cb";
 import "frontend/source.cb";
 import "frontend/token.cb";
 import "core/identifier_table.cb";
 import "core/source_span.cb";
 import <std::string>;
+import <std::error>;
+import <clib>;
+include <clib>;
 import <std::string_view>;
 
 export fn attach_attributes(mut lowering_context& context, i32 first, attribute_owner kind, i32 owner) {
@@ -27,13 +32,22 @@ export fn attach_attributes(mut lowering_context& context, i32 first, attribute_
         mut ir_attribute& attribute = context.ir.attributes[index];
         attribute.owner_kind = kind;
         attribute.owner = owner;
-        attribute.key = syntax.name;
-        if (syntax.value_count != 0) {
-            token& first = context.source.tokens[syntax.value_first];
-            token& last = context.source.tokens[syntax.value_first + syntax.value_count - 1];
-            usize length = last.span.offset + last.span.length - first.span.offset;
-            std::string_view spelling(context.source.contents.data() + first.span.offset, length);
-            attribute.value = @context.ir.attribute_values.intern(spelling);
+        attribute.key = @context.ir.attribute_keys.intern(
+            context.source.strings.find(syntax.attribute_key));
+        attribute.value_kind = syntax.attribute_kind;
+        if (syntax.attribute_kind == attribute_value_kind::string_value) {
+            attribute.value = @context.ir.attribute_values.intern(
+                context.source.strings.find(context.source.tokens[syntax.value_first].string_value));
+        } else if (syntax.attribute_kind != attribute_value_kind::null_value) {
+            std::string spelling;
+            for (i32 index = 0; index < syntax.value_count; ++index) {
+                std::string_view part = context.source.spelling(syntax.value_first + index);
+                @spelling.append(part.data(), part.size()) ?? {
+                    case void: yield;
+                    default: clib::abort(); yield;
+                };
+            }
+            attribute.value = @context.ir.attribute_values.intern(std::string_view(spelling));
         }
         node = syntax.next;
     }
@@ -44,16 +58,17 @@ export fn stage_for(mut lowering_context& context, i32 first) -> shader_stage {
     i32 node = first;
     while (node != 0) {
         syntax_node& syntax = context.syntax.nodes[node];
-        if (syntax.name == context.symbols.stage) {
+        if (context.source.strings.find(syntax.attribute_key).equals("stage")) {
             context.current_node = node;
-            if (result != shader_stage::helper || syntax.value_count != 1) {
+            if (result != shader_stage::helper || syntax.attribute_kind != attribute_value_kind::string_value) {
                 diagnose(@context, "ambiguous or missing stage designation");
                 return shader_stage::helper;
             }
-            i32 name = context.source.tokens[syntax.value_first].symbol;
-            if (name == context.symbols.vertex) {
+            std::string_view name = context.source.strings.find(
+                context.source.tokens[syntax.value_first].string_value);
+            if (name.equals("vertex")) {
                 result = shader_stage::vertex;
-            } else if (name == context.symbols.fragment) {
+            } else if (name.equals("fragment")) {
                 result = shader_stage::fragment;
             } else {
                 diagnose(@context, "unsupported shader stage");

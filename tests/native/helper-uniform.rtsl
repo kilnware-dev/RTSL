@@ -5,7 +5,7 @@ fn transform(vec4 point) -> vec4 {
     return scene * point;
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn main(Input input) -> vec4 {
     if (input.color.x > 0.0) {
         return transform(vec4(input.color, 1.0));

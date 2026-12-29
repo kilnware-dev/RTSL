@@ -5,6 +5,7 @@ include "frontend/parser/parser.cb";
 include "frontend/parser/type.cb";
 include "frontend/parser/statement.cb";
 include "core/typed_pool.cb";
+include "core/attribute.cb";
 include "core/diagnostic.cb";
 include "frontend/ast/native_types.cb";
 
@@ -15,6 +16,7 @@ import "frontend/source.cb";
 import "frontend/token.cb";
 import "frontend/ast/syntax.cb";
 import "core/typed_pool.cb";
+import "core/attribute.cb";
 import "core/diagnostic.cb";
 import "frontend/ast/native_types.cb";
 
@@ -24,21 +26,33 @@ fn parse_attributes(mut parser& state, source_file& source) -> i32 {
     while (take(@state, source, token_kind::punc_hash)) {
         expect(@state, source, token_kind::punc_lbracket, "expected attribute bracket");
         while (!state.diagnostics.failed()) {
+            if (peek(state, source) != token_kind::string_literal) {
+                fail(@state, source, "expected quoted attribute key");
+                break;
+            }
             i32 node = @state.tree.add(syntax_kind::attribute, state.cursor);
-            state.tree.nodes[node].name = name(@state, source);
+            state.tree.nodes[node].attribute_key = source.tokens[state.cursor].string_value;
+            ++state.cursor;
             if (take(@state, source, token_kind::punc_colon)) {
                 i32 start = state.cursor;
                 bool signed = take(@state, source, token_kind::punc_minus)
                     || take(@state, source, token_kind::punc_plus);
                 token_kind kind = peek(state, source);
-                bool number = kind == token_kind::integer || kind == token_kind::floating;
-                if ((!number && kind != token_kind::identifier && kind != token_kind::string_literal
-                    && kind != token_kind::kw_true && kind != token_kind::kw_false)
-                    || (signed && !number)) {
-                    fail(@state, source, "unsupported attribute value");
+                attribute_value_kind value_kind;
+                if (kind == token_kind::integer) {
+                    value_kind = attribute_value_kind::integer_value;
+                } else if (kind == token_kind::floating) {
+                    value_kind = attribute_value_kind::floating_value;
+                } else if (!signed && kind == token_kind::string_literal) {
+                    value_kind = attribute_value_kind::string_value;
+                } else if (!signed && (kind == token_kind::kw_true || kind == token_kind::kw_false)) {
+                    value_kind = attribute_value_kind::boolean_value;
+                } else {
+                    fail(@state, source, "expected quoted string, numeric or Boolean attribute value");
                     break;
                 }
                 ++state.cursor;
+                state.tree.nodes[node].attribute_kind = value_kind;
                 state.tree.nodes[node].value_first = start;
                 state.tree.nodes[node].value_count = state.cursor - start;
             }

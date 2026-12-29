@@ -1,0 +1,107 @@
+include "frontend/source.cb";
+include "frontend/lexer/lexer.cb";
+include "frontend/parser/parser.cb";
+include "frontend/parser/declaration.cb";
+include "intermediate/context.cb";
+include "intermediate/program.cb";
+include "ir/module.cb";
+include "ir/verify.cb";
+include "core/attribute.cb";
+include "core/diagnostic.cb";
+include "core/typed_pool.cb";
+include "core/identifier_table.cb";
+include <std>;
+import "frontend/source.cb";
+import "frontend/lexer/lexer.cb";
+import "frontend/parser/parser.cb";
+import "frontend/parser/declaration.cb";
+import "intermediate/context.cb";
+import "intermediate/program.cb";
+import "ir/module.cb";
+import "ir/verify.cb";
+import "core/attribute.cb";
+import "core/diagnostic.cb";
+import "core/typed_pool.cb";
+import "core/identifier_table.cb";
+import <std::string>;
+import <std::error>;
+import <std::string_view>;
+
+class attribute_test_failure {}
+
+fn metadata_source(mut source_file& source, std::string_view text) -> void ! attribute_test_failure {
+    @source.contents.assign(text.data(), text.size()) ?? {
+        case void: yield;
+        default: raise attribute_test_failure();
+    };
+}
+
+#["test"]
+fn quoted_attributes_decode_and_retain_data() -> void ! attribute_test_failure {
+    source_file source;
+    metadata_source(@source,
+        R"(#["custom key": "x\0y", "": "", "count": - 42, "number": +1.25e-2, "bool": true, "flag"]
+fn helper() -> f32 { return 1.0; }
+struct Input { vec3 color; };
+#["st\x61ge": "fr\u0061gment"]
+fn main(Input input) -> vec4 { return vec4(input.color, 1.0); })");
+    diagnostic_queue diagnostics;
+    if (!lex(@source, @diagnostics)) { raise attribute_test_failure(); }
+    parser syntax;
+    if (!parse(@syntax, @source)) { raise attribute_test_failure(); }
+    lowering_context lowering(source, syntax.tree, syntax.natives);
+    if (!lower_program(@lowering, @source) || !verify_ir(lowering.ir)) { raise attribute_test_failure(); }
+    ir_module& ir = lowering.ir;
+    if (ir.attributes.size() != 7 || ir.functions[1].stage != shader_stage::fragment) {
+        raise attribute_test_failure();
+    }
+    ir_attribute& first = ir.attributes[0];
+    std::string_view value = ir.attribute_values.find(first.value);
+    if (!ir.attribute_keys.find(first.key).equals("custom key") ||
+        first.value_kind != attribute_value_kind::string_value ||
+        value.size() != 3 || value.data()[0] != 'x' || value.data()[1] != 0 ||
+        value.data()[2] != 'y') { raise attribute_test_failure(); }
+    ir_attribute& empty = ir.attributes[1];
+    if (!ir.attribute_keys.find(empty.key).empty() || empty.value_kind != attribute_value_kind::string_value ||
+        empty.value == 0 || !ir.attribute_values.find(empty.value).empty()) { raise attribute_test_failure(); }
+    if (ir.attributes[2].value_kind != attribute_value_kind::integer_value ||
+        !ir.attribute_values.find(ir.attributes[2].value).equals("-42") ||
+        ir.attributes[3].value_kind != attribute_value_kind::floating_value ||
+        !ir.attribute_values.find(ir.attributes[3].value).equals("+1.25e-2") ||
+        ir.attributes[4].value_kind != attribute_value_kind::boolean_value ||
+        !ir.attribute_values.find(ir.attributes[4].value).equals("true") ||
+        ir.attributes[5].value_kind != attribute_value_kind::null_value ||
+        ir.attributes[5].value != 0 ||
+        !ir.attribute_keys.find(ir.attributes[6].key).equals("stage") ||
+        !ir.attribute_values.find(ir.attributes[6].value).equals("fragment")) { raise attribute_test_failure(); }
+}
+
+fn metadata_source_accepted(std::string_view text) -> bool ! attribute_test_failure {
+    source_file source;
+    metadata_source(@source, text);
+    diagnostic_queue diagnostics;
+    if (!lex(@source, @diagnostics)) { return false; }
+    parser syntax;
+    if (!parse(@syntax, @source)) { return false; }
+    lowering_context lowering(source, syntax.tree, syntax.natives);
+    return lower_program(@lowering, @source);
+}
+
+#["test"]
+fn quoted_attributes_reject_identifier_or_wrong_stage_values() -> void ! attribute_test_failure {
+    // These helper declarations are otherwise valid: acceptance would expose
+    // a bare key/value or an invalid escape slipping past the new grammar.
+    if (metadata_source_accepted(R"(#[custom: "data"] fn helper() -> f32 { return 1.0; })") ||
+        metadata_source_accepted(R"(#["custom": data] fn helper() -> f32 { return 1.0; })") ||
+        metadata_source_accepted(R"(#["custom": -"data"] fn helper() -> f32 { return 1.0; })") ||
+        metadata_source_accepted(R"(#["bad\q"] fn helper() -> f32 { return 1.0; })")) {
+        raise attribute_test_failure();
+    }
+    // A valid fragment signature isolates rejection to the decoded stage
+    // metadata, rather than an unrelated entry-interface failure.
+    if (metadata_source_accepted(R"(struct Input { vec3 color; }; #["stage": 42] fn main(Input input) -> vec4 { return vec4(input.color, 1.0); })") ||
+        metadata_source_accepted(R"(struct Input { vec3 color; }; #["stage": "unknown"] fn main(Input input) -> vec4 { return vec4(input.color, 1.0); })") ||
+        metadata_source_accepted(R"(struct Input { vec3 color; }; #["stage": "fragment", "st\u0061ge": "fragment"] fn main(Input input) -> vec4 { return vec4(input.color, 1.0); })")) {
+        raise attribute_test_failure();
+    }
+}

@@ -31,7 +31,7 @@ fn evaluate(f32 value) -> vec3 {
     return vec3(first, second, triple(first, second, value));
 }
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn main(Input input) -> vec4 {
     vec3 result = evaluate(input.color.x);
     if (positive(input.color.x)) {

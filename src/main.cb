@@ -32,4 +32,5 @@ meta if (concept { typename std::build::Tests; }) {
     include "binary32.cb";
     include "interface_layout.cb";
     include "command_line_checks.cb";
+    include "attributes.cb";
 }

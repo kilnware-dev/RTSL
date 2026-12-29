@@ -1,5 +1,5 @@
 struct Input { vec3 color; };
-#[stage : fragment]
+#["stage": "fragment"]
 fn main(Input input) -> vec4 {
     if (input.color.x > 0.0) {
         return vec4(input.color, 1.0);

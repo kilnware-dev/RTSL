@@ -12,7 +12,7 @@ or exclusive-create failure can leave an incomplete newly-created output. Never
 remove a reported incomplete path automatically without checking its identity.
 
 Binary layout: bytes 52 54 53 44 0d 0a 1a 0a, then six unsigned 32-bit little-
-endian words: version (1), source-byte count, canonical RTSL-IR 2 byte count,
+endian words: version (1), source-byte count, canonical RTSL-IR 3 byte count,
 function count, instruction count, local count. Then raw source and raw IR
 bytes (exact, including any trailing bytes), and fixed records in dense IR ID
 order. All fields are little-endian u32:

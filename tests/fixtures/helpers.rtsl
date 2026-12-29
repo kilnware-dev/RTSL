@@ -1,15 +1,15 @@
-#[custom : arbitrary, enabled]
+#["custom": "arbitrary", "enabled", "with spaces": "a\0b", "": "", "signed": - 42, "number": +1.25e-2, "bool": true, "st\u0061ge note": "line\n\u2603"]
 fn twice(f32 x) -> f32 {
     return x * 2.0;
 }
 
-#[label : "input record"]
+#["label": "input record"]
 struct Input {
-    #[custom : 42]
+    #["custom": 42]
     vec<3, f32> color;
 };
 
-#[stage : fragment]
+#["stage": "fragment"]
 fn shade(Input input) -> vec4 {
     f32 value = twice(input.color.x);
     while (value > 1.0) {

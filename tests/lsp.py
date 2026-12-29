@@ -178,7 +178,7 @@ try:
     names = set(highlighted(source, tokens, legend))
     for value in (("uniform", "keyword"), ("mat4", "type"), ("Point", "type"),
                   ("main", "function"), ("position", "property"), ("point", "parameter"),
-                  ("stage", "decorator"), ("vertex", "decorator"), ("#", "decorator"),
+                  ('"stage"', "string"), ('"vertex"', "string"), ("#", "decorator"), (":", "decorator"), ("[", "decorator"), ("]", "decorator"),
                   ("dot", "function"), ("if", "controlKeyword"), ("return", "controlKeyword"), ("1.0", "number")):
         assert value in names, (value, names)
 
@@ -262,7 +262,7 @@ try:
     legend = response["result"]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
     uri = "file:///shader.rtsl"
     params = {"textDocument": text_document(uri)}
-    source = "/* 😀 */\r\n" + (fixtures / "triangle.rtsl").read_text()
+    source = "/* 😀 */\r\n" + '#["numeric": 42, "flag": true]\n' + (fixtures / "triangle.rtsl").read_text()
     did_open(client, uri, source)
     assert diagnostics(client, uri, 1) == []
     packet = client.read()
@@ -277,7 +277,8 @@ try:
     colors = set(highlighted(source, tokens["tokens"], legend))
     for value in (("if", "controlKeyword"), ("return", "controlKeyword"),
                   ("main", "function"), ("dot", "function"),
-                  ("stage", "decorator"), ("vertex", "decorator")):
+                  ('"stage"', "string"), ('"vertex"', "string"),
+                  ("42", "number"), ("true", "keyword"), (":", "decorator")):
         assert value in colors, (value, colors)
 
     did_change(client, uri, source.replace("light", "brightness"), 2)

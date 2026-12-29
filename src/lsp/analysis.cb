@@ -7,6 +7,7 @@ include "frontend/parser/parser.cb";
 include "frontend/parser/declaration.cb";
 include "frontend/ast/native_types.cb";
 include "frontend/ast/syntax.cb";
+include "core/attribute.cb";
 include "intermediate/context.cb";
 include "intermediate/program.cb";
 include "ir/verify.cb";
@@ -24,6 +25,7 @@ import "frontend/parser/parser.cb";
 import "frontend/parser/declaration.cb";
 import "frontend/ast/native_types.cb";
 import "frontend/ast/syntax.cb";
+import "core/attribute.cb";
 import "intermediate/context.cb";
 import "intermediate/program.cb";
 import "ir/verify.cb";
@@ -135,9 +137,10 @@ fn append_symbol(mut std::string& output, source_file& source, syntax_tree& tree
         i32 attribute = declaration.attributes;
         while (attribute != 0) {
             syntax_node& entry = tree.nodes[attribute];
-            if (source.identifiers.find(entry.name).equals("stage") && entry.value_count == 1) {
+            if (source.strings.find(entry.attribute_key).equals("stage") &&
+                entry.attribute_kind == attribute_value_kind::string_value) {
                 json_append(@output, ",\"detail\":");
-                json_string(@output, source.spelling(entry.value_first));
+                json_string(@output, source.strings.find(source.tokens[entry.value_first].string_value));
                 break;
             }
             attribute = entry.next;

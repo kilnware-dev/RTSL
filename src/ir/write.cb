@@ -92,18 +92,18 @@ class artifact_writer {
         this.character(10);
     }
 
-    fn attribute_value(this, identifier_table& values, ir_attribute& attribute) {
-        if (attribute.value == 0) {
+    fn metadata_bytes(this, std::string_view bytes) {
+        if (bytes.empty()) {
             this.text("-");
             return;
         }
-        std::string_view spelling = values.find(attribute.value);
-        for (usize index = 0; index < spelling.size(); ++index) {
-            i32 byte = (i32)(u08)spelling.data()[index];
+        for (usize index = 0; index < bytes.size(); ++index) {
+            i32 byte = (i32)(u08)bytes.data()[index];
             this.character(hex_digit(byte / 16));
             this.character(hex_digit(byte % 16));
         }
     }
+
 }
 
 fn hex_digit(i32 value) -> i32 {
@@ -199,15 +199,17 @@ fn write_functions(artifact_writer& writer, identifier_table& names, ir_module& 
     }
 }
 
-fn write_attributes(artifact_writer& writer, identifier_table& names, ir_module& ir) {
+fn write_attributes(artifact_writer& writer, ir_module& ir) {
     for (i32 index = 0; index < ir.attributes.size(); ++index) {
         ir_attribute& entry = ir.attributes[index];
         writer.text("attribute");
         writer.integer_field((i32)entry.owner_kind);
         writer.integer_field(entry.owner);
-        writer.name_field(names, entry.key);
         writer.character(32);
-        writer.attribute_value(ir.attribute_values, entry);
+        writer.metadata_bytes(ir.attribute_keys.find(entry.key));
+        writer.integer_field((i32)entry.value_kind);
+        writer.character(32);
+        writer.metadata_bytes(ir.attribute_values.find(entry.value));
         writer.end_line();
     }
 }
@@ -238,12 +240,12 @@ fn write_instructions(artifact_writer& writer, identifier_table& names, ir_modul
 }
 
 fn serialize_ir(artifact_writer& writer, identifier_table& names, ir_module& ir) {
-    writer.text("RTSL-IR 2\n");
+    writer.text("RTSL-IR 3\n");
     write_types(writer, names, ir);
     write_uniforms(writer, names, ir);
     write_functions(writer, names, ir);
     write_interfaces(writer, ir);
-    write_attributes(writer, names, ir);
+    write_attributes(writer, ir);
     write_instructions(writer, names, ir);
     writer.text("end\n");
 }

@@ -1,4 +1,4 @@
-"""Decode and reserialize the compiler's own IR2."""
+"""Decode and reserialize the compiler's own IR3."""
 from pathlib import Path
 import subprocess
 import sys
@@ -16,11 +16,15 @@ with tempfile.TemporaryDirectory() as directory:
         assert source.read_bytes() == output.read_bytes()
     text = source.read_text()
     for bad in (
-        text.replace("RTSL-IR 2", "RTSL-IR 1"),
+        text.replace("RTSL-IR 3", "RTSL-IR 2"),
         text.replace("interface 0 0 1 8 0 1", "interface 0 0 999 8 0 1"),
         text.replace("interface 0 0 1 8 0 1", "interface 0 0 1 999 0 1"),
         text.replace("interface 0 0 1 8 0 1", "interface 0 0 1 8 9 1"),
-        text.replace("attribute 3 0 stage", "attribute 3 999 stage"),
+        text.replace("attribute 3 0 7374616765", "attribute 3 999 7374616765"),
+        text.replace("7374616765 1 766572746578", "7374616765 0 766572746578"),
+        text.replace("7374616765 1 766572746578", "7374616765 2 766572746578"),
+        text.replace("7374616765 1 766572746578", "7374616765 9 766572746578"),
+        text.replace("7374616765 1 766572746578", "737461676q 1 766572746578"),
         text.replace("3f800000", "7f800000"),
         text.replace("3f800000", "3f80000q"),
         text.replace("end\n", "end\ntrailing\n"),
@@ -30,4 +34,4 @@ with tempfile.TemporaryDirectory() as directory:
         output.unlink(missing_ok=True)
         assert subprocess.run([reader, source, output]).returncode == 1
         assert not output.exists()
-print("PASS IR2 source-neutral roundtrip, malformed artifact rejection")
+print("PASS IR3 source-neutral roundtrip, malformed artifact rejection")

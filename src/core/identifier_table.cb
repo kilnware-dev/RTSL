@@ -35,6 +35,10 @@ export class identifier_table {
         return id;
     }
 
+    fn contains(this, i32 id) -> bool {
+        return id > 0 && id < this.strings.size();
+    }
+
     fn find(this, i32 id) -> std::string_view {
         if (id <= 0 || id >= this.strings.size()) {
             return std::string_view();
