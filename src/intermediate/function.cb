@@ -87,7 +87,12 @@ fn check_overloads(mut lowering_context& context, i32 id) {
 
 export fn lower_function(mut lowering_context& context, i32 node) {
     syntax_node& syntax = context.syntax.nodes[node];
+    bool constructor = syntax.kind == syntax_kind::constructor;
     shader_stage stage = stage_for(@context, syntax.attributes);
+    if (constructor && stage != shader_stage::helper) {
+        diagnose(@context, "a constructor cannot be a shader stage");
+        return;
+    }
     if (context.diagnostics.failed()) {
         return;
     }
@@ -102,7 +107,11 @@ export fn lower_function(mut lowering_context& context, i32 node) {
     function.name = syntax.name;
     function.stage = stage;
     function.previous_overload = -1;
-    if (context.functions.contains(syntax.name)) {
+    if (constructor) {
+        if (context.constructors.contains(syntax.name)) {
+            function.previous_overload = context.constructors[syntax.name];
+        }
+    } else if (context.functions.contains(syntax.name)) {
         function.previous_overload = context.functions[syntax.name];
     }
     function.first_local = context.ir.locals.size();
@@ -118,7 +127,11 @@ export fn lower_function(mut lowering_context& context, i32 node) {
         ++function.parameter_count;
         parameter = entry.next;
     }
-    function.result = resolve_type(@context, syntax.type);
+    if (constructor) {
+        function.result = context.types[syntax.name];
+    } else {
+        function.result = resolve_type(@context, syntax.type);
+    }
     if (context.diagnostics.failed()) {
         return;
     }
@@ -128,21 +141,39 @@ export fn lower_function(mut lowering_context& context, i32 node) {
     if (context.diagnostics.failed()) {
         return;
     }
+    if (constructor) {
+        i32 receiver = add_local(@context, context.syntax.nodes[syntax.third].name,
+            function.result, false, syntax.third);
+        if (receiver < 0 || context.diagnostics.failed()) { return; }
+        context.constructor_receiver = receiver;
+        i32 zero = append_instruction(@context, opcode::zero, function.result, -1, -1, -1, -1);
+        i32 address = append_instruction(@context, opcode::local_address, function.result, receiver, -1, -1, -1);
+        append_instruction(@context, opcode::store, context.primitives.void_type, address, zero, -1, -1);
+    }
     bool terminated = lower_block(@context, syntax.second, true);
     if (context.diagnostics.failed()) {
         return;
     }
     if (!terminated) {
-        if (function.result != context.primitives.void_type) {
-            diagnose(@context, "not all paths return a value");
-            return;
-        }
         context.debug_node = 0;
-        append_instruction(@context, opcode::ret, context.primitives.void_type, -1, -1, -1, -1);
+        if (constructor) {
+            return_constructor(@context);
+        } else {
+            if (function.result != context.primitives.void_type) {
+                diagnose(@context, "not all paths return a value");
+                return;
+            }
+            append_instruction(@context, opcode::ret, context.primitives.void_type, -1, -1, -1, -1);
+        }
     }
     function.local_count = context.ir.locals.size() - function.first_local;
     function.instruction_count = context.ir.instructions.size() - function.first_instruction;
-    @context.functions.insert(function.name, id);
+    if (constructor) {
+        @context.constructors.insert(function.name, id);
+    } else {
+        @context.functions.insert(function.name, id);
+    }
+    context.constructor_receiver = -1;
     attach_attributes(@context, syntax.attributes, attribute_owner::function, id);
     context.current_function = -1;
 }

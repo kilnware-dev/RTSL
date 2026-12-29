@@ -88,11 +88,13 @@ fn intrinsic(mut lowering_context& context, i32 name, typed_pool<typed_value>& a
     return typed_value(result, value, false);
 }
 
-fn resolve_overload(lowering_context& context, i32 name, typed_pool<typed_value>& arguments) -> i32 {
-    if (!context.functions.contains(name)) {
-        return -1;
+fn resolve_overload(lowering_context& context, i32 name, typed_pool<typed_value>& arguments, bool constructor) -> i32 {
+    i32 candidate = -1;
+    if (constructor) {
+        if (context.constructors.contains(name)) { candidate = context.constructors[name]; }
+    } else if (context.functions.contains(name)) {
+        candidate = context.functions[name];
     }
-    i32 candidate = context.functions[name];
     while (candidate >= 0) {
         ir_function& function = context.ir.functions[candidate];
         if (function.stage == shader_stage::helper && function.parameter_count == arguments.size()) {
@@ -135,9 +137,15 @@ export fn lower_call(mut lowering_context& context, i32 node) -> typed_value {
     if (syntax.name == context.symbols.dot || syntax.name == context.symbols.maximum) {
         return intrinsic(@context, syntax.name, arguments);
     }
-    i32 candidate = resolve_overload(context, syntax.name, arguments);
+    bool constructor = context.types.contains(syntax.name) &&
+        context.ir.types[context.types[syntax.name]].kind == type_kind::record;
+    i32 candidate = resolve_overload(context, syntax.name, arguments, constructor);
     if (candidate < 0) {
-        diagnose(@context, "unknown function or unsupported overload");
+        if (constructor) {
+            diagnose(@context, "no matching record constructor");
+        } else {
+            diagnose(@context, "unknown function or unsupported overload");
+        }
         return typed_value();
     }
     ir_function& function = context.ir.functions[candidate];

@@ -66,6 +66,44 @@ fn parse_attributes(mut parser& state, source_file& source) -> i32 {
     return first;
 }
 
+fn parse_parameters(mut parser& state, source_file& source) -> i32 {
+    i32 first = 0;
+    i32 last = 0;
+    while (!state.diagnostics.failed()) {
+        i32 parameter = @state.tree.add(syntax_kind::parameter, state.cursor);
+        state.tree.nodes[parameter].type = parse_type(@state, source);
+        state.tree.nodes[parameter].name = name(@state, source);
+        @state.tree.append(@first, @last, parameter);
+        if (take(@state, source, token_kind::punc_rparen)) {
+            break;
+        }
+        expect(@state, source, token_kind::punc_comma, "expected parameter separator");
+    }
+    return first;
+}
+
+fn parse_constructor(mut parser& state, source_file& source, i32 start, i32 owner) -> i32 {
+    i32 node = @state.tree.add(syntax_kind::constructor, start);
+    state.tree.nodes[node].name = name(@state, source);
+    if (state.tree.nodes[node].name != owner) {
+        fail(@state, source, "only named record constructors are supported");
+        return node;
+    }
+    expect(@state, source, token_kind::punc_lparen, "expected constructor parameter list");
+    expect(@state, source, token_kind::kw_mut, "constructor requires mut this receiver");
+    i32 receiver = @state.tree.add(syntax_kind::parameter, state.cursor);
+    state.tree.nodes[receiver].name = source.tokens[state.cursor].symbol;
+    expect(@state, source, token_kind::kw_this, "expected this receiver");
+    state.tree.nodes[node].third = receiver;
+    if (!take(@state, source, token_kind::punc_rparen)) {
+        expect(@state, source, token_kind::punc_comma, "expected parameter separator");
+        state.tree.nodes[node].first = parse_parameters(@state, source);
+    }
+    state.tree.nodes[node].second = parse_block(@state, source);
+    take(@state, source, token_kind::punc_semicolon);
+    return node;
+}
+
 fn parse_record(mut parser& state, source_file& source, i32 start) -> i32 {
     i32 node = @state.tree.add(syntax_kind::record, start);
     state.tree.nodes[node].name = name(@state, source);
@@ -77,6 +115,13 @@ fn parse_record(mut parser& state, source_file& source, i32 start) -> i32 {
     i32 last = 0;
     while (!state.diagnostics.failed() && !take(@state, source, token_kind::punc_rbrace)) {
         i32 attributes = parse_attributes(@state, source);
+        i32 start = state.cursor;
+        if (take(@state, source, token_kind::kw_fn)) {
+            i32 constructor = parse_constructor(@state, source, start, state.tree.nodes[node].name);
+            state.tree.nodes[constructor].attributes = attributes;
+            @state.tree.append(@first, @last, constructor);
+            continue;
+        }
         i32 field = @state.tree.add(syntax_kind::field, state.cursor);
         state.tree.nodes[field].attributes = attributes;
         state.tree.nodes[field].type = parse_type(@state, source);
@@ -93,21 +138,9 @@ fn parse_function(mut parser& state, source_file& source, i32 start) -> i32 {
     i32 node = @state.tree.add(syntax_kind::function, start);
     state.tree.nodes[node].name = name(@state, source);
     expect(@state, source, token_kind::punc_lparen, "expected parameter list");
-    i32 first = 0;
-    i32 last = 0;
     if (!take(@state, source, token_kind::punc_rparen)) {
-        while (!state.diagnostics.failed()) {
-            i32 parameter = @state.tree.add(syntax_kind::parameter, state.cursor);
-            state.tree.nodes[parameter].type = parse_type(@state, source);
-            state.tree.nodes[parameter].name = name(@state, source);
-            @state.tree.append(@first, @last, parameter);
-            if (take(@state, source, token_kind::punc_rparen)) {
-                break;
-            }
-            expect(@state, source, token_kind::punc_comma, "expected parameter separator");
-        }
+        state.tree.nodes[node].first = parse_parameters(@state, source);
     }
-    state.tree.nodes[node].first = first;
     if (take(@state, source, token_kind::punc_arrow)) {
         state.tree.nodes[node].type = parse_type(@state, source);
     }

@@ -27,7 +27,8 @@ export enum class syntax_kind : u08 {
     call,
     member,
     prefix,
-    binary
+    binary,
+    constructor
 }
 
 // IDs are stable arena indices. Lists use the next link; node zero is absent.

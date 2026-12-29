@@ -54,9 +54,11 @@ export class lowering_context {
     symbol_map<i32> types;
     symbol_map<i32> uniforms;
     symbol_map<i32> functions;
+    symbol_map<i32> constructors;
     symbol_map<i32> locals;
     symbol_map<i32> vector_components;
     i32 current_function;
+    i32 constructor_receiver;
     i32 current_node;
     usize expression_depth;
     // Opt-in source provenance. Node zero denotes compiler-synthetic work;
@@ -69,7 +71,7 @@ export class lowering_context {
 
     fn lowering_context(source_file& source, syntax_tree& syntax, native_types& natives)
         : this.source = source, this.syntax = syntax, this.natives = natives,
-          this.current_function = -1 {}
+          this.current_function = -1, this.constructor_receiver = -1 {}
 }
 
 export fn diagnose(mut lowering_context& context, char* message) {

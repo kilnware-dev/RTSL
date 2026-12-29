@@ -27,6 +27,14 @@ export fn lower_program(mut lowering_context& context, mut source_file& source) 
         switch (entry.kind) {
             case syntax_kind::record: {
                 lower_record(@context, declaration);
+                i32 member = entry.first;
+                while (member != 0 && !context.diagnostics.failed()) {
+                    if (context.syntax.nodes[member].kind == syntax_kind::constructor) {
+                        context.current_node = member;
+                        lower_function(@context, member);
+                    }
+                    member = context.syntax.nodes[member].next;
+                }
                 break;
             }
             case syntax_kind::uniform: {

@@ -64,6 +64,10 @@ export fn lower_record(mut lowering_context& context, i32 node) {
     i32 member = syntax.first;
     while (member != 0 && !context.diagnostics.failed()) {
         syntax_node& field = context.syntax.nodes[member];
+        if (field.kind == syntax_kind::constructor) {
+            member = field.next;
+            continue;
+        }
         i32 type = resolve_type(@context, field.type);
         if (type <= context.primitives.void_type || context.ir.types[type].kind == type_kind::record) {
             diagnose(@context, "only scalar, vector and matrix record fields are supported");

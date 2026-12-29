@@ -2,6 +2,19 @@
 \subsection{Object Model}
 \provision
 Value bindings are mutable by default. Qualification, reference binding, construction, destruction and nonvirtual inheritance follow Cinnabar. Virtual inheritance is not supported by this draft.
+\provision
+A record constructor is declared inside its record, with the record's name and a first receiver parameter written \code{mut this}. No return type is written. Calling the record name with matching ordinary argument types invokes that constructor. Its receiver is a new zero-initialized record, including inherited fields, and the constructed value is the result of the call. Reaching the end of the body or executing an operandless return completes construction; returning an explicit value is ill-formed. The receiver is not an ordinary call argument. General member functions and explicit base initializer lists are not part of this implemented subset.
+\begin{example}
+\begin{cbcode}
+struct Vertex : Position {
+    vec3 color;
+    fn Vertex(mut this, vec4 position, vec3 color) {
+        this.position = position;
+        this.color = color;
+    }
+};
+\end{cbcode}
+\end{example}
 \begin{openitem}
 Support for virtual dispatch, allocation, recursion and pointer operations remains to be specified.
 \end{openitem}

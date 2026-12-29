@@ -55,7 +55,23 @@ export fn lower_block(mut lowering_context& context, i32 block, bool outer) -> b
     return terminated;
 }
 
+export fn return_constructor(mut lowering_context& context) {
+    i32 local = context.constructor_receiver;
+    i32 type = context.ir.locals[local].type;
+    i32 address = append_instruction(@context, opcode::local_address, type, local, -1, -1, -1);
+    i32 value = append_instruction(@context, opcode::load, type, address, -1, -1, -1);
+    append_instruction(@context, opcode::ret, context.primitives.void_type, value, -1, -1, -1);
+}
+
 fn lower_return(mut lowering_context& context, syntax_node& syntax) -> bool {
+    if (context.constructor_receiver >= 0) {
+        if (syntax.first != 0) {
+            diagnose(@context, "a constructor cannot return an explicit value");
+            return false;
+        }
+        return_constructor(@context);
+        return true;
+    }
     i32 result = context.ir.functions[context.current_function].result;
     i32 value = -1;
     if (syntax.first != 0) {

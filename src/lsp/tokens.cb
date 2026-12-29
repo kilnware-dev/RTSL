@@ -93,7 +93,7 @@ fn mark_token(mut typed_pool<highlight>& classifications, source_file& source,
 fn mark_decl_name(mut typed_pool<highlight>& classifications, source_file& source,
                   syntax_tree& tree, syntax_node& declaration, highlight kind) {
     i32 index = declaration.token_index;
-    if (declaration.kind == syntax_kind::record || declaration.kind == syntax_kind::function) {
+    if (declaration.kind == syntax_kind::record || declaration.kind == syntax_kind::function || declaration.kind == syntax_kind::constructor) {
         ++index;
     } else {
         if (declaration.type == 0) { return; }
@@ -119,6 +119,7 @@ fn classify_declarations(mut typed_pool<highlight>& classifications, source_file
                 mark_decl_name(@classifications, source, tree, node, highlight::type);
                 break;
             }
+            case syntax_kind::constructor: fallthrough;
             case syntax_kind::function: {
                 mark_decl_name(@classifications, source, tree, node, highlight::function);
                 break;
@@ -145,7 +146,9 @@ fn classify_declarations(mut typed_pool<highlight>& classifications, source_file
                 break;
             }
             case syntax_kind::reference: {
-                mark_token(@classifications, source, node.token_index, node.name, highlight::variable);
+                if (source.tokens[node.token_index].kind != token_kind::kw_this) {
+                    mark_token(@classifications, source, node.token_index, node.name, highlight::variable);
+                }
                 break;
             }
             case syntax_kind::call: {

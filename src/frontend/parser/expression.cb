@@ -85,6 +85,11 @@ fn primary(mut parser& state, source_file& source) -> i32 {
         return parse_call(@state, source, current.symbol, type);
     }
 
+    if (take(@state, source, token_kind::kw_this)) {
+        i32 node = @state.tree.add(syntax_kind::reference, start);
+        state.tree.nodes[node].name = current.symbol;
+        return node;
+    }
     i32 symbol = name(@state, source);
     if (peek(state, source) == token_kind::punc_lparen) {
         return parse_call(@state, source, symbol, 0);

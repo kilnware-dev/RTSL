@@ -103,7 +103,7 @@ fn name_token(source_file& source, syntax_node& declaration, i32 last) -> i32 {
         token& entry = source.tokens[index];
         if (entry.kind == token_kind::identifier && entry.symbol == declaration.name) {
             result = index;
-            if (declaration.kind == syntax_kind::function || declaration.kind == syntax_kind::record) {
+            if (declaration.kind == syntax_kind::function || declaration.kind == syntax_kind::constructor || declaration.kind == syntax_kind::record) {
                 break;
             }
         }
@@ -115,6 +115,7 @@ fn symbol_kind(syntax_kind kind) -> usize {
     switch (kind) {
         case syntax_kind::record: return 23; // Struct
         case syntax_kind::function: return 12;
+        case syntax_kind::constructor: return 9;
         case syntax_kind::field: return 8;
         default: return 13; // Variable
     }
