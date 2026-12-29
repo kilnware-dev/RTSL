@@ -29,8 +29,10 @@ platforms:
 profiles:
   debug:
     optimization: O0
+    tests: true
   release:
     optimization: O2
+    tests: false
 
 providers:
   - type: directory
@@ -40,15 +42,11 @@ targets:
   rtslc:
     type: executable
     entry: src/main.cb
+    source-paths:
+      - src
+      - tests
   rtsl-lsp:
     type: executable
     entry: src/lsp/main.cb
-  ir-verify-tests:
-    type: executable
-    entry: tests/verify.cb
-  binary32-tests:
-    type: executable
-    entry: tests/binary32.cb
-  interface-layout-tests:
-    type: executable
-    entry: tests/interface_layout.cb
+    source-paths:
+      - src

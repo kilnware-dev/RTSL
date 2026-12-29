@@ -1,20 +1,20 @@
-include "module.cb";
-include "../frontend/source.cb";
-include "../frontend/token.cb";
-include "../core/file.cb";
+include "ir/module.cb";
+include "frontend/source.cb";
+include "frontend/token.cb";
+include "core/file.cb";
 include <std>;
-include "../core/typed_pool.cb";
-include "../core/identifier_table.cb";
-include "../core/source_span.cb";
+include "core/typed_pool.cb";
+include "core/identifier_table.cb";
+include "core/source_span.cb";
 
-import "module.cb";
-import "../frontend/source.cb";
-import "../frontend/token.cb";
-import "../core/file.cb";
+import "ir/module.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "core/file.cb";
 import <std::string_view>;
-import "../core/typed_pool.cb";
-import "../core/identifier_table.cb";
-import "../core/source_span.cb";
+import "core/typed_pool.cb";
+import "core/identifier_table.cb";
+import "core/source_span.cb";
 
 extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
 extern "C" fn fputs(char* text, mut void* stream) -> discard i32;

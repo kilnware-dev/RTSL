@@ -1,8 +1,8 @@
 include <std>;
-include "../core/file.cb";
+include "core/file.cb";
 
 import <std::string_view>;
-import "../core/file.cb";
+import "core/file.cb";
 
 extern "C" fn fputc(i32 character, mut void* stream) -> discard i32;
 extern "C" fn fputs(char* text, mut void* stream) -> discard i32;

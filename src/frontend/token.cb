@@ -1,6 +1,6 @@
-include "../core/source_span.cb";
+include "core/source_span.cb";
 
-import "../core/source_span.cb";
+import "core/source_span.cb";
 
 export enum class token_kind : u16 {
     end_of_file,

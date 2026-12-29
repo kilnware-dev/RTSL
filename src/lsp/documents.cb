@@ -1,9 +1,9 @@
-include "../core/typed_pool.cb";
-include "json.cb";
+include "core/typed_pool.cb";
+include "lsp/json.cb";
 include <std>;
 
-import "../core/typed_pool.cb";
-import "json.cb";
+import "core/typed_pool.cb";
+import "lsp/json.cb";
 import <std::string>;
 
 export class lsp_document {

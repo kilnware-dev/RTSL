@@ -1,11 +1,14 @@
-include "../src/ir/module.cb";
-include "../src/ir/write.cb";
-include "../src/core/typed_pool.cb";
-import "../src/ir/module.cb";
-import "../src/ir/write.cb";
-import "../src/core/typed_pool.cb";
+include "ir/module.cb";
+include "ir/write.cb";
+include "core/typed_pool.cb";
+import "ir/module.cb";
+import "ir/write.cb";
+import "core/typed_pool.cb";
 
-fn main(i32 argc, char** argv) -> i32 {
+class interface_layout_test_failure {}
+
+#["test"]
+fn interface_layout_consistency() -> void ! interface_layout_test_failure {
     ir_module ir;
     discard @ir.types.append();
     ir.types[0].kind = type_kind::floating;
@@ -29,16 +32,15 @@ fn main(i32 argc, char** argv) -> i32 {
         ir.interfaces[i].location = 0;
         ir.interfaces[i].span = 1;
     }
-    if (!valid_interface_layout(ir)) return 1;
+    if (!valid_interface_layout(ir)) raise interface_layout_test_failure();
     ir.interfaces[1].location = 1;
-    if (valid_interface_layout(ir)) return 2;
+    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
     ir.interfaces[0].location = -1;
     ir.interfaces[0].span = 0;
-    if (valid_interface_layout(ir)) return 3;
+    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
     ir.interfaces[0].location = 0;
     ir.interfaces[0].span = 1;
     ir.interfaces[1].location = 0;
     ir.interfaces[1].span = 2;
-    if (valid_interface_layout(ir)) return 4;
-    return 0;
+    if (valid_interface_layout(ir)) raise interface_layout_test_failure();
 }

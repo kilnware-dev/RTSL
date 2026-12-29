@@ -1,22 +1,22 @@
-include "../frontend/ast/syntax.cb";
-include "../frontend/source.cb";
-include "context.cb";
-include "type.cb";
-include "declaration.cb";
-include "function.cb";
-include "linker.cb";
-include "../core/typed_pool.cb";
-include "../core/diagnostic.cb";
+include "frontend/ast/syntax.cb";
+include "frontend/source.cb";
+include "intermediate/context.cb";
+include "intermediate/type.cb";
+include "intermediate/declaration.cb";
+include "intermediate/function.cb";
+include "intermediate/linker.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
 
-import "context.cb";
-import "type.cb";
-import "declaration.cb";
-import "function.cb";
-import "linker.cb";
-import "../frontend/source.cb";
-import "../frontend/ast/syntax.cb";
-import "../core/typed_pool.cb";
-import "../core/diagnostic.cb";
+import "intermediate/context.cb";
+import "intermediate/type.cb";
+import "intermediate/declaration.cb";
+import "intermediate/function.cb";
+import "intermediate/linker.cb";
+import "frontend/source.cb";
+import "frontend/ast/syntax.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
 
 export fn lower_program(mut lowering_context& context, mut source_file& source) -> bool {
     initialize_types(@context, @source);

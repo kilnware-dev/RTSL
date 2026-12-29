@@ -1,17 +1,17 @@
-include "json.cb";
-include "transport.cb";
-include "documents.cb";
-include "analysis.cb";
-include "tokens.cb";
-include "../core/typed_pool.cb";
+include "lsp/json.cb";
+include "lsp/transport.cb";
+include "lsp/documents.cb";
+include "lsp/analysis.cb";
+include "lsp/tokens.cb";
+include "core/typed_pool.cb";
 include <std>;
 
-import "json.cb";
-import "transport.cb";
-import "documents.cb";
-import "analysis.cb";
-import "tokens.cb";
-import "../core/typed_pool.cb";
+import "lsp/json.cb";
+import "lsp/transport.cb";
+import "lsp/documents.cb";
+import "lsp/analysis.cb";
+import "lsp/tokens.cb";
+import "core/typed_pool.cb";
 import <std::string>;
 
 fn begin_reply(mut std::string& output, std::string_view id) {

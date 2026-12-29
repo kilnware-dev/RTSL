@@ -1,22 +1,22 @@
-include "../../core/trie.cb";
-include "../../core/source_span.cb";
-include "../token.cb";
-include "tables.cb";
-include "../source.cb";
-include "../../core/diagnostic.cb";
+include "core/trie.cb";
+include "core/source_span.cb";
+include "frontend/token.cb";
+include "frontend/lexer/tables.cb";
+include "frontend/source.cb";
+include "core/diagnostic.cb";
 include <std>;
-include "../../core/typed_pool.cb";
-include "../../core/identifier_table.cb";
+include "core/typed_pool.cb";
+include "core/identifier_table.cb";
 
-import "tables.cb";
-import "../source.cb";
-import "../token.cb";
-import "../../core/diagnostic.cb";
-import "../../core/source_span.cb";
-import "../../core/trie.cb";
+import "frontend/lexer/tables.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "core/diagnostic.cb";
+import "core/source_span.cb";
+import "core/trie.cb";
 import <std::string_view>;
-import "../../core/typed_pool.cb";
-import "../../core/identifier_table.cb";
+import "core/typed_pool.cb";
+import "core/identifier_table.cb";
 
 class lexer {
     lexer_tables tables;

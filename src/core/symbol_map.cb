@@ -1,6 +1,6 @@
-include "typed_pool.cb";
+include "core/typed_pool.cb";
 
-import "typed_pool.cb";
+import "core/typed_pool.cb";
 
 template<typename value_t>
 class symbol_entry {

@@ -1,10 +1,10 @@
 include <std>;
 include <rtsl_ir>;
-include "contract.cb";
+include "native/contract.cb";
 
 import <std::vector>;
 import <rtsl_ir>;
-import "contract.cb";
+import "native/contract.cb";
 
 // Private, in-memory version 2 word plan; not an RTSL artifact format.
 // Cross-boundary values are named explicitly, never enum ordinals.

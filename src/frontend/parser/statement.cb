@@ -1,20 +1,20 @@
-include "../ast/syntax.cb";
-include "../token.cb";
-include "../source.cb";
-include "parser.cb";
-include "expression.cb";
-include "type.cb";
-include "../../core/typed_pool.cb";
-include "../../core/diagnostic.cb";
+include "frontend/ast/syntax.cb";
+include "frontend/token.cb";
+include "frontend/source.cb";
+include "frontend/parser/parser.cb";
+include "frontend/parser/expression.cb";
+include "frontend/parser/type.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
 
-import "parser.cb";
-import "expression.cb";
-import "type.cb";
-import "../source.cb";
-import "../token.cb";
-import "../ast/syntax.cb";
-import "../../core/typed_pool.cb";
-import "../../core/diagnostic.cb";
+import "frontend/parser/parser.cb";
+import "frontend/parser/expression.cb";
+import "frontend/parser/type.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "frontend/ast/syntax.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
 
 export fn parse_block(mut parser& state, source_file& source) -> i32 {
     if (!enter(@state, source)) {

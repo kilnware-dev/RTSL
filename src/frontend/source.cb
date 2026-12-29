@@ -1,23 +1,23 @@
-include "../core/source_span.cb";
-include "../core/file.cb";
-include "../core/typed_pool.cb";
-include "../core/identifier_table.cb";
-include "../core/diagnostic.cb";
-include "token.cb";
+include "core/source_span.cb";
+include "core/file.cb";
+include "core/typed_pool.cb";
+include "core/identifier_table.cb";
+include "core/diagnostic.cb";
+include "frontend/token.cb";
 include <std>;
 include <clib>;
 
-import "../core/identifier_table.cb";
-import "../core/typed_pool.cb";
-import "../core/diagnostic.cb";
-import "../core/source_span.cb";
-import "token.cb";
+import "core/identifier_table.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
+import "core/source_span.cb";
+import "frontend/token.cb";
 import <std::string>;
 import <std::string_view>;
 import <std::error>;
 import <std::limits>;
 import <clib>;
-import "../core/file.cb";
+import "core/file.cb";
 
 extern "C" fn fgetc(mut void* stream) -> i32;
 

@@ -1,10 +1,10 @@
-include "typed_pool.cb";
-include "trie.cb";
+include "core/typed_pool.cb";
+include "core/trie.cb";
 include <std>;
 include <clib>;
 
-import "trie.cb";
-import "typed_pool.cb";
+import "core/trie.cb";
+import "core/typed_pool.cb";
 import <std::string>;
 import <std::string_view>;
 import <std::error>;

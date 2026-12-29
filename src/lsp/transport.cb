@@ -1,8 +1,8 @@
-include "json.cb";
+include "lsp/json.cb";
 include <clib>;
 include <std>;
 
-import "json.cb";
+import "lsp/json.cb";
 import <clib>;
 import <std::string>;
 

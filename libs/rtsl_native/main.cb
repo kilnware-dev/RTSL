@@ -1,7 +1,7 @@
 // Optional native stage provider. LLVM remains an implementation detail.
-include "../../src/native/contract.cb";
-include "../../src/native/program.cb";
+include "native/contract.cb";
+include "native/program.cb";
 module rtsl_native {
-    import "../../src/native/contract.cb";
-    import "../../src/native/program.cb";
+    import "native/contract.cb";
+    import "native/program.cb";
 }

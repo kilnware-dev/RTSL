@@ -1,19 +1,19 @@
-include "../intermediate/context.cb";
-include "../ir/write.cb";
-include "../core/source_span.cb";
+include "intermediate/context.cb";
+include "ir/write.cb";
+include "core/source_span.cb";
 include <clib>;
 
-import "../intermediate/context.cb";
-import "../ir/write.cb";
-import "../ir/module.cb";
-import "../frontend/ast/syntax.cb";
-import "../frontend/source.cb";
-import "../frontend/token.cb";
-import "../core/source_span.cb";
-import "../core/typed_pool.cb";
+import "intermediate/context.cb";
+import "ir/write.cb";
+import "ir/module.cb";
+import "frontend/ast/syntax.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "core/source_span.cb";
+import "core/typed_pool.cb";
 import <clib>;
 import <std::string>;
-import "../core/file.cb";
+import "core/file.cb";
 import <std::error>;
 
 extern "C" fn tmpfile() -> mut void*;

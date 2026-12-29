@@ -1,10 +1,10 @@
-include "../src/ir/module.cb";
-include "../src/ir/verify.cb";
-include "../src/core/typed_pool.cb";
+include "ir/module.cb";
+include "ir/verify.cb";
+include "core/typed_pool.cb";
 
-import "../src/ir/module.cb";
-import "../src/ir/verify.cb";
-import "../src/core/typed_pool.cb";
+import "ir/module.cb";
+import "ir/verify.cb";
+import "core/typed_pool.cb";
 
 fn append_type(mut ir_module& ir, type_kind kind, i32 element, i32 width) -> i32 {
     i32 id = @ir.types.append();
@@ -25,7 +25,10 @@ fn emit(mut ir_module& ir, opcode operation, i32 type, i32 a, i32 b, i32 c, i32 
     ir.instructions[id].d = d;
 }
 
-fn main(i32 argc, char** argv) -> i32 {
+class ir_verifier_test_failure {}
+
+#["test"]
+fn ir_verifier_types_and_operations() -> void ! ir_verifier_test_failure {
     ir_module ir;
     discard append_type(@ir, type_kind::void_type, -1, 0);
     discard append_type(@ir, type_kind::boolean, -1, 0);
@@ -50,76 +53,80 @@ fn main(i32 argc, char** argv) -> i32 {
     emit(@ir, opcode::construct, vector, 0, 1, -1, -1);
     emit(@ir, opcode::add, 2, 0, 1, -1, -1);
     emit(@ir, opcode::ret, 0, 3, -1, -1, -1);
-    if (!verify_ir(ir)) { return 1; }
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); }
 
     ir.functions[0].result = 999;
-    if (verify_ir(ir)) { return 2; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.functions[0].result = 2;
 
     ir.fields[0].type = 999;
-    if (verify_ir(ir)) { return 3; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.fields[0].type = vector;
 
     ir.types[vector].element = 999;
-    if (verify_ir(ir)) { return 4; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.types[vector].element = 2;
 
     ir.instructions[2].c = 0;
-    if (verify_ir(ir)) { return 5; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[2].c = -1;
 
     ir.instructions[3].a = 2;
-    if (verify_ir(ir)) { return 6; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[3].a = 0;
 
     ir.instructions[3].type = 4;
-    if (verify_ir(ir)) { return 7; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[3].type = 2;
 
     ir.instructions[0].type = 999;
-    if (verify_ir(ir)) { return 8; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[0].type = 2;
 
     ir.functions[0].parameter_count = -1;
-    if (verify_ir(ir)) { return 9; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.functions[0].parameter_count = 0;
 
     ir.types[record].first_field = 2147483647;
-    if (verify_ir(ir)) { return 10; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.types[record].first_field = 0;
 
     ir.instructions[2].b = -1;
-    if (!verify_ir(ir)) { return 11; } // valid scalar splat
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); } // valid scalar splat
     ir.instructions[2].c = 1;
-    if (verify_ir(ir)) { return 12; } // gap in argument slots
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); } // gap in argument slots
     ir.instructions[2].b = 1;
     ir.instructions[2].c = -1;
 
     ir.instructions[3].operation = opcode::convert;
-    if (!verify_ir(ir)) { return 13; }
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[3].a = 2;
-    if (verify_ir(ir)) { return 14; } // vector-to-scalar conversion is invalid
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); } // vector-to-scalar conversion is invalid
     ir.instructions[3].a = 0;
 
     ir.instructions[3].operation = opcode::logical_not;
-    if (verify_ir(ir)) { return 15; } // logical not requires bool
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); } // logical not requires bool
     ir.instructions[3].operation = opcode::maximum;
-    if (!verify_ir(ir)) { return 16; }
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[3].a = 2;
-    if (verify_ir(ir)) { return 17; }
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); }
     ir.instructions[3].a = 0;
 
     ir.instructions[3].operation = opcode::less;
-    if (verify_ir(ir)) { return 18; } // comparison result must be bool
+    if (verify_ir(ir)) { raise ir_verifier_test_failure(); } // comparison result must be bool
     ir.instructions[3].type = 1;
     ir.functions[0].result = 1;
-    if (!verify_ir(ir)) { return 19; }
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); }
 
     ir.instructions[3].operation = opcode::add;
     ir.instructions[3].type = 2;
     ir.functions[0].result = 2;
-    if (!verify_ir(ir)) { return 20; }
+    if (!verify_ir(ir)) { raise ir_verifier_test_failure(); }
 
+}
+
+#["test"]
+fn ir_verifier_finite_floating_literals() -> void ! ir_verifier_test_failure {
     ir_module floating;
     discard append_type(@floating, type_kind::void_type, -1, 0);
     discard append_type(@floating, type_kind::boolean, -1, 0);
@@ -133,12 +140,11 @@ fn main(i32 argc, char** argv) -> i32 {
     emit(@floating, opcode::literal, 4, -1, -1, -1, -1);
     emit(@floating, opcode::ret, 0, 0, -1, -1, -1);
     floating.instructions[0].floating_bits = 0x80000000;
-    if (!verify_ir(floating)) return 21; // negative zero is finite
+    if (!verify_ir(floating)) raise ir_verifier_test_failure(); // negative zero is finite
     floating.instructions[0].floating_bits = 0x7f7fffff;
-    if (!verify_ir(floating)) return 22;
+    if (!verify_ir(floating)) raise ir_verifier_test_failure();
     floating.instructions[0].floating_bits = 0x7f800000;
-    if (verify_ir(floating)) return 23; // infinity is not a finite literal
+    if (verify_ir(floating)) raise ir_verifier_test_failure(); // infinity is not a finite literal
     floating.instructions[0].floating_bits = 0x7fc00000;
-    if (verify_ir(floating)) return 24; // NaN is not a finite literal
-    return 0;
+    if (verify_ir(floating)) raise ir_verifier_test_failure(); // NaN is not a finite literal
 }

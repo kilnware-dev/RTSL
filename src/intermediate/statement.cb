@@ -1,20 +1,20 @@
-include "../ir/module.cb";
-include "../frontend/ast/syntax.cb";
-include "context.cb";
-include "type.cb";
-include "expression/expression.cb";
-include "../core/typed_pool.cb";
-include "../core/diagnostic.cb";
-include "../core/symbol_map.cb";
+include "ir/module.cb";
+include "frontend/ast/syntax.cb";
+include "intermediate/context.cb";
+include "intermediate/type.cb";
+include "intermediate/expression/expression.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
+include "core/symbol_map.cb";
 
-import "context.cb";
-import "type.cb";
-import "expression/expression.cb";
-import "../frontend/ast/syntax.cb";
-import "../ir/module.cb";
-import "../core/typed_pool.cb";
-import "../core/diagnostic.cb";
-import "../core/symbol_map.cb";
+import "intermediate/context.cb";
+import "intermediate/type.cb";
+import "intermediate/expression/expression.cb";
+import "frontend/ast/syntax.cb";
+import "ir/module.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
+import "core/symbol_map.cb";
 
 export fn add_local(mut lowering_context& context, i32 name, i32 type, bool parameter, i32 debug_node) -> i32 {
     if (type <= context.primitives.void_type) {

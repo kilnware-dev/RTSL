@@ -1,8 +1,8 @@
-include "arena_allocator.cb";
+include "core/arena_allocator.cb";
 include <clib>;
 include <std>;
 
-import "arena_allocator.cb";
+import "core/arena_allocator.cb";
 import <clib>;
 import <std::limits>;
 import <std::error>;

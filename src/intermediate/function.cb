@@ -1,22 +1,22 @@
-include "../ir/module.cb";
-include "../frontend/ast/syntax.cb";
-include "context.cb";
-include "type.cb";
-include "attribute.cb";
-include "statement.cb";
-include "../core/typed_pool.cb";
-include "../core/diagnostic.cb";
-include "../core/symbol_map.cb";
+include "ir/module.cb";
+include "frontend/ast/syntax.cb";
+include "intermediate/context.cb";
+include "intermediate/type.cb";
+include "intermediate/attribute.cb";
+include "intermediate/statement.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
+include "core/symbol_map.cb";
 
-import "context.cb";
-import "type.cb";
-import "attribute.cb";
-import "statement.cb";
-import "../frontend/ast/syntax.cb";
-import "../ir/module.cb";
-import "../core/typed_pool.cb";
-import "../core/diagnostic.cb";
-import "../core/symbol_map.cb";
+import "intermediate/context.cb";
+import "intermediate/type.cb";
+import "intermediate/attribute.cb";
+import "intermediate/statement.cb";
+import "frontend/ast/syntax.cb";
+import "ir/module.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
+import "core/symbol_map.cb";
 
 fn has_position(lowering_context& context, i32 type) -> bool {
     if (type < 0 || context.ir.types[type].kind != type_kind::record) {

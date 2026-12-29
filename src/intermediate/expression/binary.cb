@@ -1,16 +1,16 @@
-include "../../ir/module.cb";
-include "../../frontend/token.cb";
-include "../context.cb";
-include "../type.cb";
-include "../../core/typed_pool.cb";
-include "../../core/diagnostic.cb";
+include "ir/module.cb";
+include "frontend/token.cb";
+include "intermediate/context.cb";
+include "intermediate/type.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
 
-import "../context.cb";
-import "../type.cb";
-import "../../frontend/token.cb";
-import "../../ir/module.cb";
-import "../../core/typed_pool.cb";
-import "../../core/diagnostic.cb";
+import "intermediate/context.cb";
+import "intermediate/type.cb";
+import "frontend/token.cb";
+import "ir/module.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
 
 fn binary_opcode(token_kind kind) -> opcode {
     switch (kind) {

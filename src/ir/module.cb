@@ -1,8 +1,8 @@
-include "../core/typed_pool.cb";
-include "../core/identifier_table.cb";
+include "core/typed_pool.cb";
+include "core/identifier_table.cb";
 
-import "../core/typed_pool.cb";
-import "../core/identifier_table.cb";
+import "core/typed_pool.cb";
+import "core/identifier_table.cb";
 
 export enum class type_kind : u08 {
     void_type,

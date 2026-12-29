@@ -11,22 +11,30 @@ targets:
   native-tests:
     type: executable
     entry: main.cb
+    source-paths:
+      - ../../src
   parity-tests:
     type: executable
     entry: parity.cb
+    source-paths:
+      - ../../src
   reference-parity-tests:
     type: executable
     entry: reference_parity.cb
     source-paths:
       - ../../../Rutile
+      - ../../src
   integer-native-tests:
     type: executable
     entry: integer_native.cb
+    source-paths:
+      - ../../src
   integer-reference-tests:
     type: executable
     entry: integer_reference.cb
     source-paths:
       - ../../../Rutile
+      - ../../src
   rtsl_llvm_bridge:
     type: library-interface
     entry: ../../native/llvm/interface.cb

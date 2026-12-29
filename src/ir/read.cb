@@ -1,14 +1,14 @@
 // Canonical RTSL-IR 2 reader. Names and attribute spellings are owned by
 // interning; no dependency on source tokens or on the input view lifetime.
-include "module.cb";
-include "verify.cb";
-include "../core/identifier_table.cb";
-include "../core/typed_pool.cb";
+include "ir/module.cb";
+include "ir/verify.cb";
+include "core/identifier_table.cb";
+include "core/typed_pool.cb";
 include <std>;
-import "module.cb";
-import "verify.cb";
-import "../core/identifier_table.cb";
-import "../core/typed_pool.cb";
+import "ir/module.cb";
+import "ir/verify.cb";
+import "core/identifier_table.cb";
+import "core/typed_pool.cb";
 import <std::string>;
 import <std::string_view>;
 import <std::error>;

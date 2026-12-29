@@ -1,16 +1,16 @@
 include <std>;
 include <rtsl_ir>;
 include <rtsl_llvm_bridge>;
-include "plan.cb";
-include "contract.cb";
+include "native/plan.cb";
+include "native/contract.cb";
 
 import <std::vector>;
 import <std::string_view>;
 import <std::error>;
 import <rtsl_ir>;
 import <rtsl_llvm_bridge>;
-import "plan.cb";
-import "contract.cb";
+import "native/plan.cb";
+import "native/contract.cb";
 
 export enum class native_stage : u08 {
     vertex,

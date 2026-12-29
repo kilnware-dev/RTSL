@@ -1,22 +1,22 @@
-include "../ast/syntax.cb";
-include "../token.cb";
-include "../source.cb";
-include "parser.cb";
-include "type.cb";
-include "statement.cb";
-include "../../core/typed_pool.cb";
-include "../../core/diagnostic.cb";
-include "../ast/native_types.cb";
+include "frontend/ast/syntax.cb";
+include "frontend/token.cb";
+include "frontend/source.cb";
+include "frontend/parser/parser.cb";
+include "frontend/parser/type.cb";
+include "frontend/parser/statement.cb";
+include "core/typed_pool.cb";
+include "core/diagnostic.cb";
+include "frontend/ast/native_types.cb";
 
-import "parser.cb";
-import "type.cb";
-import "statement.cb";
-import "../source.cb";
-import "../token.cb";
-import "../ast/syntax.cb";
-import "../../core/typed_pool.cb";
-import "../../core/diagnostic.cb";
-import "../ast/native_types.cb";
+import "frontend/parser/parser.cb";
+import "frontend/parser/type.cb";
+import "frontend/parser/statement.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "frontend/ast/syntax.cb";
+import "core/typed_pool.cb";
+import "core/diagnostic.cb";
+import "frontend/ast/native_types.cb";
 
 fn parse_attributes(mut parser& state, source_file& source) -> i32 {
     i32 first = 0;

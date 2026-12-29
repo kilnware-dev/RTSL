@@ -1,21 +1,21 @@
-include "../ir/module.cb";
-include "../frontend/ast/syntax.cb";
-include "context.cb";
-include "../core/typed_pool.cb";
-include "../frontend/source.cb";
-include "../frontend/token.cb";
-include "../core/identifier_table.cb";
-include "../core/source_span.cb";
+include "ir/module.cb";
+include "frontend/ast/syntax.cb";
+include "intermediate/context.cb";
+include "core/typed_pool.cb";
+include "frontend/source.cb";
+include "frontend/token.cb";
+include "core/identifier_table.cb";
+include "core/source_span.cb";
 include <std>;
 
-import "context.cb";
-import "../frontend/ast/syntax.cb";
-import "../ir/module.cb";
-import "../core/typed_pool.cb";
-import "../frontend/source.cb";
-import "../frontend/token.cb";
-import "../core/identifier_table.cb";
-import "../core/source_span.cb";
+import "intermediate/context.cb";
+import "frontend/ast/syntax.cb";
+import "ir/module.cb";
+import "core/typed_pool.cb";
+import "frontend/source.cb";
+import "frontend/token.cb";
+import "core/identifier_table.cb";
+import "core/source_span.cb";
 import <std::string>;
 import <std::string_view>;
 

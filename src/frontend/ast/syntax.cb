@@ -1,8 +1,8 @@
-include "../../core/typed_pool.cb";
-include "../token.cb";
+include "core/typed_pool.cb";
+include "frontend/token.cb";
 
-import "../../core/typed_pool.cb";
-import "../token.cb";
+import "core/typed_pool.cb";
+import "frontend/token.cb";
 
 export enum class syntax_kind : u08 {
     invalid,

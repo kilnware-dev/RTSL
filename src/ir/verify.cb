@@ -1,11 +1,11 @@
-include "module.cb";
-include "../core/typed_pool.cb";
+include "ir/module.cb";
+include "core/typed_pool.cb";
 
-import "module.cb";
-import "../core/typed_pool.cb";
-include "../core/identifier_table.cb";
+import "ir/module.cb";
+import "core/typed_pool.cb";
+include "core/identifier_table.cb";
 include <std>;
-import "../core/identifier_table.cb";
+import "core/identifier_table.cb";
 import <std::limits>;
 import <std::string_view>;
 

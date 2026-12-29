@@ -1,8 +1,8 @@
-include "../core/typed_pool.cb";
+include "core/typed_pool.cb";
 include <std>;
 include <clib>;
 
-import "../core/typed_pool.cb";
+import "core/typed_pool.cb";
 import <std::string>;
 import <std::error>;
 import <clib>;

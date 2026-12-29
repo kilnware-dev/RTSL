@@ -1,9 +1,9 @@
-include "../../core/trie.cb";
-include "../token.cb";
+include "core/trie.cb";
+include "frontend/token.cb";
 include <std>;
 
-import "../../core/trie.cb";
-import "../token.cb";
+import "core/trie.cb";
+import "frontend/token.cb";
 import <std::string_view>;
 
 export class lexer_tables {
