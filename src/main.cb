@@ -28,6 +28,7 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 
 meta if (concept { typename std::build::Tests; }) {
+    include <test>;
     include "verify.cb";
     include "binary32.cb";
     include "interface_layout.cb";

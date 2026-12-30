@@ -1,0 +1,30 @@
+include "frontend/source.cb";
+include "frontend/lexer/lexer.cb";
+include "frontend/parser/parser.cb";
+include "frontend/parser/declaration.cb";
+include "intermediate/context.cb";
+include "intermediate/program.cb";
+include "core/diagnostic.cb";
+
+import <test>;
+import "frontend/source.cb";
+import "frontend/lexer/lexer.cb";
+import "frontend/parser/parser.cb";
+import "frontend/parser/declaration.cb";
+import "intermediate/context.cb";
+import "intermediate/program.cb";
+import "core/diagnostic.cb";
+import <std::string>;
+import <std::string_view>;
+
+// Setup is separate from tests; all mutation is confined to caller-owned
+// source, syntax and lowering objects. The harness keeps their lifetimes ordered.
+export fn lower_test_shader(mut source_file& source, mut parser& syntax,
+                            mut lowering_context& lowering, std::string_view text) -> bool ! assert_failure {
+    @source.contents.assign(text.data(), text.size()) ?? {
+        case void: yield;
+        default: { exec assert(false); yield; }
+    };
+    diagnostic_queue diagnostics;
+    return lex(@source, @diagnostics) && parse(@syntax, @source) && lower_program(@lowering, @source);
+}

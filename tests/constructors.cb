@@ -1,40 +1,30 @@
+include "shader_fixture.cb";
 include "frontend/source.cb";
-include "frontend/lexer/lexer.cb";
 include "frontend/parser/parser.cb";
-include "frontend/parser/declaration.cb";
 include "intermediate/context.cb";
-include "intermediate/program.cb";
 include "ir/module.cb";
 include "ir/verify.cb";
-include "core/diagnostic.cb";
 include "core/typed_pool.cb";
-include <std>;
+
+import <test>;
+import "shader_fixture.cb";
 import "frontend/source.cb";
-import "frontend/lexer/lexer.cb";
 import "frontend/parser/parser.cb";
-import "frontend/parser/declaration.cb";
 import "intermediate/context.cb";
-import "intermediate/program.cb";
 import "ir/module.cb";
 import "ir/verify.cb";
-import "core/diagnostic.cb";
 import "core/typed_pool.cb";
-import <std::string>;
 import <std::string_view>;
 
-class constructor_test_failure {}
-
-fn constructor_source(mut source_file& source, std::string_view text) -> void ! constructor_test_failure {
-    @source.contents.assign(text.data(), text.size()) ?? {
-        case void: yield;
-        default: raise constructor_test_failure();
-    };
-}
-
-#["test"]
-fn record_constructor_receiver_and_overloads() -> void ! constructor_test_failure {
+#["test": "Record constructors"]
+class record_constructors {
     source_file source;
-    constructor_source(@source, R"(
+    parser syntax;
+    lowering_context lowering;
+
+    fn record_constructors() ! assert_failure
+        : this.lowering = lowering_context(this.source, this.syntax.tree, this.syntax.natives) {
+        assert(lower_test_shader(@this.source, @this.syntax, @this.lowering, R"(
 uniform mat4 mvp;
 struct Point { vec3 position; vec3 color; };
 struct Vertex : Position {
@@ -54,45 +44,51 @@ fn main(Point point) -> Vertex { return Vertex(point); }
 fn alternate(vec3 point, vec3 color) -> Vertex { return Vertex(point, color); }
 #["stage": "fragment"]
 fn main(Vertex vertex) -> vec4 { return vec4(vertex.color, 1.0); }
-)");
-    diagnostic_queue diagnostics;
-    parser syntax;
-    if (!lex(@source, @diagnostics) || !parse(@syntax, @source)) { raise constructor_test_failure(); }
-    lowering_context lowering(source, syntax.tree, syntax.natives);
-    if (!lower_program(@lowering, @source) || !verify_ir(lowering.ir)) { raise constructor_test_failure(); }
-    ir_module& ir = lowering.ir;
-    if (ir.functions.size() != 5 || ir.functions[0].parameter_count != 1 ||
-        ir.functions[0].local_count != 2 || ir.functions[1].parameter_count != 2 ||
-        ir.functions[1].local_count != 3 || ir.functions[1].previous_overload != 0 ||
-        ir.functions[0].result != ir.functions[1].result) { raise constructor_test_failure(); }
-    bool first_call = false;
-    bool second_call = false;
-    for (i32 index = 0; index < ir.instructions.size(); ++index) {
-        ir_instruction& instruction = ir.instructions[index];
-        if (instruction.operation != opcode::call) { continue; }
-        if (instruction.a == 0) { first_call = true; }
-        if (instruction.a == 1) { second_call = true; }
+)"));
+        assert(verify_ir(this.lowering.ir));
     }
-    if (!first_call || !second_call) { raise constructor_test_failure(); }
+    fn ~record_constructors() {}
+
+    #["test": "Receiver and overload shape"]
+    fn shape(this) ! assert_failure {
+        ir_module& ir = this.lowering.ir;
+        assert(ir.functions.size() == 5);
+        assert(ir.functions[0].parameter_count == 1);
+        assert(ir.functions[0].local_count == 2);
+        assert(ir.functions[1].parameter_count == 2);
+        assert(ir.functions[1].local_count == 3);
+        assert(ir.functions[1].previous_overload == 0);
+        assert(ir.functions[0].result == ir.functions[1].result);
+    }
+
+    #["test": "Calls resolve to both overloads"]
+    fn calls(this) ! assert_failure {
+        ir_module& ir = this.lowering.ir;
+        bool first_call = false;
+        bool second_call = false;
+        for (i32 index = 0; index < ir.instructions.size(); ++index) {
+            ir_instruction& instruction = ir.instructions[index];
+            if (instruction.operation != opcode::call) { continue; }
+            if (instruction.a == 0) { first_call = true; }
+            if (instruction.a == 1) { second_call = true; }
+        }
+        assert(first_call);
+        assert(second_call);
+    }
 }
 
-fn constructor_accepted(std::string_view text) -> bool ! constructor_test_failure {
+fn constructor_accepted(std::string_view text) -> bool ! assert_failure {
     source_file source;
-    constructor_source(@source, text);
-    diagnostic_queue diagnostics;
     parser syntax;
-    if (!lex(@source, @diagnostics) || !parse(@syntax, @source)) { return false; }
     lowering_context lowering(source, syntax.tree, syntax.natives);
-    return lower_program(@lowering, @source);
+    return lower_test_shader(@source, @syntax, @lowering, text);
 }
 
 #["test"]
-fn record_constructor_reject_invalid_declarations_and_calls() -> void ! constructor_test_failure {
-    if (constructor_accepted(R"(struct T { fn other(mut this) {} };)") ||
-        constructor_accepted(R"(struct T { fn T() {} };)") ||
-        constructor_accepted(R"(struct T { fn T(mut this) -> T {} };)") ||
-        constructor_accepted(R"(struct T { f32 x; fn T(mut this) { return 1.0; } };)") ||
-        constructor_accepted(R"(struct T { f32 x; fn T(mut this, f32 x) { this.x = x; } }; fn f() -> T { return T(); })")) {
-        raise constructor_test_failure();
-    }
+fn record_constructor_reject_invalid_declarations_and_calls() ! assert_failure {
+    assert(!constructor_accepted(R"(struct T { fn other(mut this) {} };)"));
+    assert(!constructor_accepted(R"(struct T { fn T() {} };)"));
+    assert(!constructor_accepted(R"(struct T { fn T(mut this) -> T {} };)"));
+    assert(!constructor_accepted(R"(struct T { f32 x; fn T(mut this) { return 1.0; } };)"));
+    assert(!constructor_accepted(R"(struct T { f32 x; fn T(mut this, f32 x) { this.x = x; } }; fn f() -> T { return T(); })"));
 }

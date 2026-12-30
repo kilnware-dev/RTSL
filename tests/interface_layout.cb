@@ -2,16 +2,15 @@ include "ir/module.cb";
 include "ir/write.cb";
 include "core/typed_pool.cb";
 include "core/identifier_table.cb";
+import <test>;
 import "ir/module.cb";
 import "ir/write.cb";
 import "core/typed_pool.cb";
 import "core/identifier_table.cb";
 import <std::string_view>;
 
-class interface_layout_test_failure {}
-
 #["test"]
-fn interface_layout_consistency() -> void ! interface_layout_test_failure {
+fn interface_layout_consistency() ! assert_failure {
     ir_module ir;
     discard @ir.types.append();
     ir.types[0].kind = type_kind::floating;
@@ -35,21 +34,21 @@ fn interface_layout_consistency() -> void ! interface_layout_test_failure {
         ir.interfaces[i].location = 0;
         ir.interfaces[i].span = 1;
     }
-    if (!valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
+    assert(valid_interface_layout(ir));
     ir.interfaces[1].location = 1;
-    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_layout(ir));
     ir.interfaces[0].location = -1;
     ir.interfaces[0].span = 0;
-    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_layout(ir));
     ir.interfaces[0].location = 0;
     ir.interfaces[0].span = 1;
     ir.interfaces[1].location = 0;
     ir.interfaces[1].span = 2;
-    if (valid_interface_layout(ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_layout(ir));
 }
 
 #["test"]
-fn interface_metadata_name_collisions() -> void ! interface_layout_test_failure {
+fn interface_metadata_name_collisions() ! assert_failure {
     identifier_table names;
     ir_module ir;
     discard @ir.types.append();
@@ -67,17 +66,17 @@ fn interface_metadata_name_collisions() -> void ! interface_layout_test_failure 
     discard @ir.functions.append();
     ir.functions[0].stage = shader_stage::vertex;
     ir.functions[0].first_local = 0;
-    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(valid_interface_names(names, ir));
     ir.types[1].name = @names.intern(std::string_view("rtsl"));
-    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_names(names, ir));
     ir.types[1].name = @names.intern(std::string_view("bytes"));
-    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_names(names, ir));
     ir.types[1].name = @names.intern(std::string_view("__rtsl_Point"));
-    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(valid_interface_names(names, ir));
     ir.fields[0].name = @names.intern(std::string_view("layout"));
-    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_names(names, ir));
     ir.fields[0].name = @names.intern(std::string_view("attribute_count"));
-    if (valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(!valid_interface_names(names, ir));
     ir.functions[0].stage = shader_stage::fragment;
-    if (!valid_interface_names(names, ir)) { raise interface_layout_test_failure(); }
+    assert(valid_interface_names(names, ir));
 }

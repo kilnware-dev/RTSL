@@ -3,8 +3,6 @@ version: "2026.12"
 project:
   name: RTSL
 
-compiler: crucible
-
 default_target: rtslc
 
 output-directory: .build
