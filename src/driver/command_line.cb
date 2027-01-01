@@ -1,9 +1,11 @@
 include <std>;
 include <clib>;
+include "ir/module.cb";
 
 import <std::string_view>;
 import <std::cli>;
 import <clib>;
+import "ir/module.cb";
 
 export enum class command_line_status : u08 {
     valid,
@@ -25,6 +27,7 @@ export class command_line {
     char* object;
     char* debug_map;
     bool verify_debug_map;
+    shader_stage spirv_stage;
     command_line_status status;
 }
 
@@ -104,6 +107,7 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
         std::cli::flag<bool, "--version", "version">,
         std::cli::option<std::string_view, "--output", "output", false, "-o">,
         std::cli::option<std::string_view, "--debug-map", "debug_map">,
+        std::cli::option<std::string_view, "--spirv", "spirv_stage">,
         std::cli::positional<std::string_view, "input", false>
     > cli((usize)argc, argv) ?? {
         case std::cli::unknown_option: return invalid_command_line("unknown option");
@@ -131,6 +135,12 @@ export fn parse_command_line(i32 argc, char** argv) -> command_line {
     if (!cli.debug_map.empty() && (cli.input == cli.debug_map || cli.output == cli.debug_map))
         { return invalid_command_line("source, IR, and debug map paths must be different files"); }
 
+    if (cli.spirv_stage.data() != nullptr) {
+        if (cli.spirv_stage == "vertex") { result.spirv_stage = shader_stage::vertex; }
+        else if (cli.spirv_stage == "fragment") { result.spirv_stage = shader_stage::fragment; }
+        else { return invalid_command_line("expected vertex or fragment SPIR-V stage"); }
+        if (cli.debug_map.data() != nullptr) { return invalid_command_line("--spirv cannot be combined with --debug-map"); }
+    }
     result.input = cli.input.data();
     result.output = cli.output.data();
     result.debug_map = cli.debug_map.data();
@@ -144,6 +154,7 @@ export fn print_version() {
 export fn print_usage() {
     clib::puts("Usage: rtslc [options] input.rtsl");
     clib::puts("  -o, --output FILE    Write the RTSL IR artifact.");
+    clib::puts("  --spirv STAGE        Write a supported Vulkan SPIR-V vertex or fragment module.");
     clib::puts("  --debug-map FILE     Create an RTSD1 sidecar (both outputs must be new).");
     clib::puts("       rtslc --verify-debug-map MAP --input SOURCE --artifact IR");
     clib::puts("  -h, --help           Show this help.");

@@ -1,8 +1,10 @@
 include "driver/command_line.cb";
+include "ir/module.cb";
 include <std>;
 
 import <test>;
 import "driver/command_line.cb";
+import "ir/module.cb";
 import <std::string_view>;
 
 #["test"]
@@ -55,4 +57,23 @@ fn command_line_debug_verification_options() ! assert_failure {
     assert(std::string_view(options.output) == "output.ir");
     args[2] = "";
     assert(parse_command_line(7, &args[0]).status == command_line_status::invalid);
+}
+
+#["test"]
+fn command_line_spirv_options() ! assert_failure {
+    char*[6] args = {"rtslc", "input.rtsl", "-o", "output.spv", "--spirv", "vertex"};
+    command_line options = parse_command_line(6, &args[0]);
+    assert(options.status == command_line_status::valid);
+    assert(options.spirv_stage == shader_stage::vertex);
+    args[5] = "fragment";
+    assert(parse_command_line(6, &args[0]).spirv_stage == shader_stage::fragment);
+    args[5] = "compute";
+    assert(parse_command_line(6, &args[0]).status == command_line_status::invalid);
+    assert(parse_command_line(5, &args[0]).status == command_line_status::invalid);
+    char*[8] incompatible = {"rtslc", "input.rtsl", "-o", "output.spv",
+        "--spirv", "vertex", "--debug-map", "source.map"};
+    assert(parse_command_line(8, &incompatible[0]).status == command_line_status::invalid);
+    char*[8] duplicate = {"rtslc", "input.rtsl", "-o", "output.spv",
+        "--spirv", "vertex", "--spirv", "fragment"};
+    assert(parse_command_line(8, &duplicate[0]).status == command_line_status::invalid);
 }

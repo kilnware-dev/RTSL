@@ -10,6 +10,8 @@ include "ir/verify.cb";
 include "ir/write.cb";
 include "debug/map.cb";
 include "ir/module.cb";
+include "spirv/module.cb";
+include "spirv/lower.cb";
 include "core/diagnostic.cb";
 include <clib>;
 
@@ -25,6 +27,8 @@ import "ir/verify.cb";
 import "ir/write.cb";
 import "debug/map.cb";
 import "ir/module.cb";
+import "spirv/module.cb";
+import "spirv/lower.cb";
 import "core/diagnostic.cb";
 import <clib>;
 
@@ -80,6 +84,27 @@ fn emit_interface(command_line& options, source_file& source, ir_module& ir) -> 
     return 0;
 }
 
+fn emit_spirv(command_line& options, source_file& source, ir_module& ir) -> i32 {
+    spirv_module spirv;
+    if (!lower_spirv(ir, source.identifiers, options.spirv_stage, @spirv)) {
+        clib::puts("Vulkan target does not support this stage or its IR operations");
+        return 1;
+    }
+    mut void* output = clib::fopen(options.output, "wb");
+    if (output == nullptr) {
+        clib::puts("cannot open SPIR-V output");
+        return 1;
+    }
+    bool written = spirv.write(output);
+    i32 closed = clib::fclose(output);
+    if (!written || closed != 0) {
+        discard remove(options.output);
+        clib::puts("cannot write SPIR-V output");
+        return 1;
+    }
+    return 0;
+}
+
 export fn compile(command_line& options) -> i32 {
     source_file source;
     if (options.debug_map != nullptr) {
@@ -126,6 +151,7 @@ export fn compile(command_line& options) -> i32 {
     if (options.debug_map != nullptr) {
         return emit_debug_map(lowering, options.output, options.debug_map, options.verify_debug_map);
     }
+    if (options.spirv_stage != shader_stage::helper) { return emit_spirv(options, source, lowering.ir); }
     mut void* output = clib::fopen(options.output, "wb");
     if (output == nullptr) {
         clib::puts("cannot open output");
